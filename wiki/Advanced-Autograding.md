@@ -251,18 +251,26 @@ members; a `team` bucket's entries also carry the credited group team's
 `team_slug`). Each bucket also carries a `collected_at` UTC timestamp stamped
 whenever a collection run walks that assignment (even if nothing changed), so
 per-assignment freshness is knowable; the web app's "Submission data
-collected" strip reads it. Each entry carries its own `collected_at` too,
-the instant at which the run that last wrote it from a separate release listing
-started reading: a later run credits a release whose `result.json` asset
-predates that instant from the entry instead of downloading it again (a regrade
-re-publishes the asset with newer timestamps, so it is re-read). When that
-covers all of a repository's releases, the run usually doesn't list them
-separately either: it reads many repositories per request over GraphQL. It
-still lists a repository separately when that answer doesn't match the stored
-entry exactly, or when the repository has more than 10 releases or a release
-has more than 10 assets. A bucket for an assignment that skips grading (no
+collected" strip reads it. A bucket for an assignment that skips grading (no
 built-in autograder or empty repositories) keeps `entries` empty and lists who
 submitted in a `detected` array (presence and count only, never a score).
+
+Each entry's `asset_fingerprints` holds a hash for each submission that can be
+fingerprinted, made from the ID of its `result.json` asset and the stored
+submission. While both are unchanged, collection credits the stored submission
+instead of downloading the asset again. A regrade uploads a new asset, so it is
+downloaded. So is a submission edited by hand: without `"override": true` on the
+entry, the next run restores the collected score. When a repository needs no
+download, collection usually doesn't list its Releases separately either: it
+reads many repositories per request over GraphQL. It still lists a repository
+separately when:
+
+- that answer is missing, or isn't exactly the stored submissions,
+  newest-published first (for example, an older submission was graded again
+  last, or two Releases were published in the same second);
+- a submission has no fingerprint (such as a score entered in the web app) or
+  has a `provenance_warning`; or
+- the repository has more than 10 Releases, or a Release more than 10 assets.
 
 </details>
 

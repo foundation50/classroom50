@@ -74,11 +74,9 @@ type ScoreEntry = {
   team_slug?: string
   submissions: SubmissionRecord[]
   override?: boolean
-  // Collector bookkeeping (scores-v1 entry `collected_at`): when the run that
-  // last wrote this entry from a REST release listing started reading, so the
-  // next run can skip re-downloading releases it already holds. Never shown;
-  // preserved on RMW.
-  collected_at?: string
+  // Collector bookkeeping by submission tag (scores-v1), never shown: lets the
+  // next run skip downloading what it already stored. Preserved on RMW.
+  asset_fingerprints?: Record<string, string>
 }
 
 type AssignmentBucket = {

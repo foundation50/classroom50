@@ -8,6 +8,7 @@ the roster CSV parser, and the deterministic repo-name formula.
 
 from __future__ import annotations
 
+import copy
 import csv
 import http.client
 import json
@@ -1696,8 +1697,9 @@ class TestCollectClassroomTeamDriven:
             api_url="https://api.github.com", org="cs50", classroom_short="cs-principles",
             classroom_meta={}, assignments=self._assignments(), service_token="token",
         )
-        # Alice/alice collapse to one repo probe; BOB to another.
-        assert seen_repos == ["cs-principles-hello-alice", "cs-principles-hello-bob"]
+        # Alice/alice collapse to one repo probe; BOB to another. Sorted: the
+        # walk reads repos concurrently.
+        assert sorted(seen_repos) == ["cs-principles-hello-alice", "cs-principles-hello-bob"]
 
     def test_malformed_team_listing_warns_and_skips(self, monkeypatch, capsys):
         # A malformed team-member listing (non-array body -> ValueError, or a
@@ -1777,7 +1779,8 @@ class TestCollectClassroomTeamDriven:
             classroom_meta=meta, assignments=self._assignments(), service_token="token",
         )
         # Bob/bob collapse to one probe (student-team casing wins, first seen).
-        assert seen_repos == [
+        # Sorted: the walk reads repos concurrently.
+        assert sorted(seen_repos) == [
             "cs-principles-hello-alice",
             "cs-principles-hello-bob",
             "cs-principles-hello-ta1",
@@ -4282,17 +4285,16 @@ def test_collect_classroom_propagates_a_fatal_read_from_a_worker(monkeypatch):
     assert excinfo.value.code == 401
 
 
-def test_collect_classroom_stamps_entries_and_reuses_stored_releases(monkeypatch):
-    # First run: everything downloaded, every entry stamped with the walk start.
-    # Second run, handed the first run's entries: no download at all.
+def test_collect_classroom_reuses_stored_releases(monkeypatch):
+    # First run: everything downloaded. Second run, handed the first run's
+    # entries: listed, but nothing downloaded and nothing changed.
     downloads: list[str] = []
 
     def releases(api_url, org, repo, token):
-        # Uploaded well before either walk starts, as the real listing says.
-        [release] = _release_for(repo.rsplit("-", 1)[1])
-        release["assets"][0].update(
-            created_at="2026-06-01T10:01:00Z", updated_at="2026-06-01T10:01:00Z"
-        )
+        login = repo.rsplit("-", 1)[1]
+        [release] = _release_for(login)
+        release["author"] = {"login": cs.AUTOGRADE_RELEASE_AUTHOR}
+        release["assets"][0].update(uploader=release["author"], node_id=f"RA_{login}")
         return [release]
 
     def download(api_url, release, token):
@@ -4302,18 +4304,14 @@ def test_collect_classroom_stamps_entries_and_reuses_stored_releases(monkeypatch
     monkeypatch.setattr(cs, "all_submit_releases", releases)
     monkeypatch.setattr(cs, "bulk_submit_releases", lambda *a: {})
     monkeypatch.setattr(cs, "download_result_asset", download)
-    results, *_ = _walk_hw1(
-        monkeypatch, ["alice", "bob"], collected_at="2026-06-02T00:00:00Z"
-    )
+    results, *_ = _walk_hw1(monkeypatch, ["alice", "bob"])
     assert len(downloads) == 2
-    assert [row["collected_at"] for row in results] == ["2026-06-02T00:00:00Z"] * 2
 
     scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
     cs.apply_updates(scores, results)
     downloads.clear()
     again, *_ = _walk_hw1(
-        monkeypatch, ["alice", "bob"],
-        stored=cs.stored_entries(scores), collected_at="2026-06-03T00:00:00Z",
+        monkeypatch, ["alice", "bob"], stored=cs.stored_submissions(scores)
     )
     assert downloads == []
     assert cs.apply_updates(scores, again) == 0
@@ -4322,10 +4320,7 @@ def test_collect_classroom_stamps_entries_and_reuses_stored_releases(monkeypatch
 def _graphql_release(tag="submit/2026-06-01T10-00-00Z", **overrides):
     """One release node as the bulk query returns it, published by the workflow."""
     bot = {"login": cs.AUTOGRADE_RELEASE_AUTHOR}
-    asset = {
-        "name": "result.json", "uploader": bot,
-        "created_at": "2026-06-01T10:01:00Z", "updated_at": "2026-06-01T10:01:00Z",
-    }
+    asset = {"name": "result.json", "node_id": "RA_1", "uploader": bot}
     return {
         "tag_name": tag, "draft": False, "author": bot,
         "published_at": "2026-06-01T10:01:00Z",
@@ -4368,11 +4363,12 @@ class TestBulkSubmitReleases:
         assert listed == {"hw1-alice": [{
             "tag_name": "submit/2026-06-01T10-00-00Z", "draft": False, "author": bot,
             "published_at": "2026-06-01T10:01:00Z",
-            "assets": [{
-                "name": "result.json", "uploader": bot,
-                "created_at": "2026-06-01T10:01:00Z", "updated_at": "2026-06-01T10:01:00Z",
-            }],
+            "assets": [{"name": "result.json", "node_id": "RA_1", "uploader": bot}],
         }]}
+        # GraphQL calls a REST node ID just `id`. A renamed repo answers under
+        # its old name unless told not to.
+        assert "node_id: id" in request["query"]
+        assert "followRenames: false" in request["query"]
         # Names are variables, so one can't change the query.
         assert request["variables"] == {"owner": "cs50", "r0": "hw1-alice"}
         assert "alice" not in request["query"]
@@ -4627,15 +4623,14 @@ class TestWalkUsesTheBulkListing:
         monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
         monkeypatch.setattr(cs, "bulk_submit_releases", bulk_listing)
         monkeypatch.setattr(cs, "download_result_asset", _owner_from_release)
-        first, *_ = _walk_hw1(monkeypatch, self.LOGINS, collected_at="2026-06-02T00:00:00Z")
+        first, *_ = _walk_hw1(monkeypatch, self.LOGINS)
         # Nothing is stored yet, so nothing can be settled in bulk.
         assert asked == []
         scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
         cs.apply_updates(scores, first)
         rest.clear()
         second, *_ = _walk_hw1(
-            monkeypatch, [*self.LOGINS, "dave"],
-            stored=cs.stored_entries(scores), collected_at="2026-06-03T00:00:00Z",
+            monkeypatch, [*self.LOGINS, "dave"], stored=cs.stored_submissions(scores)
         )
         changes = cs.apply_updates(
             scores, [row for row in second if row["owner"] != "dave"]
@@ -4643,15 +4638,13 @@ class TestWalkUsesTheBulkListing:
         return first, changes, second, rest, asked
 
     @staticmethod
-    def _rest_release(repo):
-        [release] = _release_for(repo.rsplit("-", 1)[1])
+    def _rest_release(repo, **asset):
+        login = repo.rsplit("-", 1)[1]
+        [release] = _release_for(login)
         bot = {"login": cs.AUTOGRADE_RELEASE_AUTHOR}
         release["author"] = bot
         release["published_at"] = "2026-06-01T10:01:00Z"
-        release["assets"][0].update(
-            uploader=bot,
-            created_at="2026-06-01T10:01:00Z", updated_at="2026-06-01T10:01:00Z",
-        )
+        release["assets"][0].update({"node_id": f"RA_{login}", "uploader": bot, **asset})
         return release
 
     @classmethod
@@ -4660,6 +4653,60 @@ class TestWalkUsesTheBulkListing:
         release = cls._rest_release(repo)
         del release["assets"][0]["url"]
         release["assets"][0].update(asset)
+        return release
+
+    @staticmethod
+    def _collector(monkeypatch, listed, bulk=None):
+        """A function that collects alice's repo. `listed` is its REST listing,
+        read anew by every run, and `bulk` its bulk one (`listed` if None).
+        Each asset carries its result's `score` and may name another release's
+        tag in it (`names`). Returns ([(tag, score, marked)], changes, REST
+        listings, downloads) for the run, and the scores it keeps."""
+        scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
+        rest, downloads = [], []
+
+        def rest_listing(api_url, org, repo, token):
+            rest.append(repo)
+            return copy.deepcopy(listed)
+
+        def download(api_url, release, token):
+            [asset] = release["assets"]
+            downloads.append(asset["node_id"])
+            return make_result(
+                assignment="hw1", username="alice", score=asset["score"],
+                submission_tag=asset.get("names", release["tag_name"]),
+            )
+
+        monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
+        monkeypatch.setattr(
+            cs, "bulk_submit_releases",
+            lambda api_url, owner, repos, token: {
+                repo: copy.deepcopy(listed if bulk is None else bulk) for repo in repos
+            },
+        )
+        monkeypatch.setattr(cs, "download_result_asset", download)
+
+        def run():
+            rest.clear()
+            downloads.clear()
+            rows, *_ = _walk_hw1(
+                monkeypatch, ["alice"], stored=cs.stored_submissions(scores)
+            )
+            changes = cs.apply_updates(scores, rows)
+            [entry] = scores["assignments"]["hw1"]["entries"]
+            history = [
+                (r["submission"], r["score"], "provenance_warning" in r)
+                for r in entry["submissions"]
+            ]
+            return history, changes, len(rest), len(downloads)
+
+        return run, scores
+
+    def _graded(self, tag, asset_id, score, **asset):
+        """The workflow's release of `tag`, its asset's result scoring `score`."""
+        release = self._rest_release("hw1-alice", **asset)
+        release.update(tag_name=tag, published_at=self.PUBLISHED[tag])
+        release["assets"][0].update(node_id=asset_id, score=score)
         return release
 
     def test_an_unchanged_repo_is_not_listed_over_rest(self, monkeypatch):
@@ -4686,24 +4733,24 @@ class TestWalkUsesTheBulkListing:
 
         def rest_listing(api_url, org, repo, token):
             rest.append(repo)
-            return [
-                {**self._rest_release(repo), "tag_name": tag, "published_at": published}
-                for tag, published in self.PUBLISHED.items()
-            ]
+            return list(releases(self._rest_release, repo).values())
 
         def bulk_listing(api_url, owner, repos, token):
+            return {repo: listing(releases(self._bulk_release, repo)) for repo in repos}
+
+        def releases(release, repo):
             return {
-                repo: listing({
-                    tag: {**self._bulk_release(repo), "tag_name": tag, "published_at": published}
-                    for tag, published in self.PUBLISHED.items()
-                })
-                for repo in repos
+                tag: {
+                    **release(repo, node_id=f"RA_{tag}"),
+                    "tag_name": tag, "published_at": published,
+                }
+                for tag, published in self.PUBLISHED.items()
             }
 
         monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
         monkeypatch.setattr(cs, "bulk_submit_releases", bulk_listing)
         monkeypatch.setattr(cs, "download_result_asset", _owner_from_release)
-        first, *_ = _walk_hw1(monkeypatch, ["alice"], collected_at="2026-06-02T00:00:00Z")
+        first, *_ = _walk_hw1(monkeypatch, ["alice"])
         scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
         cs.apply_updates(scores, first)
         [entry] = scores["assignments"]["hw1"]["entries"]
@@ -4711,8 +4758,7 @@ class TestWalkUsesTheBulkListing:
             entry["submissions"].reverse()
         rest.clear()
         second, *_ = _walk_hw1(
-            monkeypatch, ["alice"],
-            stored=cs.stored_entries(scores), collected_at="2026-06-03T00:00:00Z",
+            monkeypatch, ["alice"], stored=cs.stored_submissions(scores)
         )
         changes = cs.apply_updates(scores, second)
         [entry] = scores["assignments"]["hw1"]["entries"]
@@ -4764,67 +4810,137 @@ class TestWalkUsesTheBulkListing:
         assert (tags, changes) == ([self.NEWEST, self.OLDER], 1)
         assert rest == ["cs-principles-hw1-alice"]
 
-    def test_a_stale_bulk_listing_never_hides_a_regrade_for_good(self, monkeypatch):
-        # The regrade is an hour older than the second run, whose bulk listing
-        # doesn't show it yet. That run rewrites the entry anyway (new roster
-        # data), and must not stamp it as read past the regrade.
-        regraded_at = "2026-06-02T23:00:00Z"
-        shown, rest = {"bulk": None, "rest": None}, []
+    def test_a_repo_settles_on_the_run_after_a_download(self, monkeypatch):
+        # However recent the upload was: no clock is involved.
+        listed = [self._graded(self.NEWEST, "RA_1", 4)]
+        run, _ = self._collector(monkeypatch, listed)
+        assert run() == ([(self.NEWEST, 4, False)], 1, 1, 1)
+        assert run() == ([(self.NEWEST, 4, False)], 0, 0, 0)
+        # A regrade replaces the asset, even with an equal score.
+        listed[:] = [self._graded(self.NEWEST, "RA_2", 4)]
+        assert run()[2:] == (1, 1)
+        assert run() == ([(self.NEWEST, 4, False)], 0, 0, 0)
 
-        def asset_times(release, at):
-            if at is not None:
-                release["assets"][0].update(created_at=at, updated_at=at)
-            return release
+    def test_only_the_new_submission_is_downloaded(self, monkeypatch):
+        older, newest = self._graded(self.OLDER, "RA_1", 2), self._graded(self.NEWEST, "RA_2", 7)
+        listed = [older]
+        run, _ = self._collector(monkeypatch, listed)
+        run()
+        listed[:] = [newest, older]
+        both = [(self.NEWEST, 7, False), (self.OLDER, 2, False)]
+        assert run() == (both, 1, 1, 1)
+        assert run() == (both, 0, 0, 0)
 
-        def rest_listing(api_url, org, repo, token):
-            rest.append(repo)
-            return [asset_times(self._rest_release(repo), shown["rest"])]
-
-        def download(api_url, release, token):
-            result = _owner_from_release(api_url, release, token)
-            return {**result, "score": 5} if shown["rest"] else result
-
-        monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
-        monkeypatch.setattr(
-            cs, "bulk_submit_releases",
-            lambda api_url, owner, repos, token: {
-                repo: [asset_times(self._bulk_release(repo), shown["bulk"])] for repo in repos
-            },
+    @pytest.mark.parametrize("stale", ["bulk", "rest"])
+    def test_a_stale_listing_hides_a_regrade_only_while_it_is_stale(self, monkeypatch, stale):
+        first, regraded = (
+            self._graded(self.NEWEST, "RA_1", 10), self._graded(self.NEWEST, "RA_2", 5)
         )
-        monkeypatch.setattr(cs, "download_result_asset", download)
-        scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
+        listed, bulk = [first], [first]
+        run, _ = self._collector(monkeypatch, listed, bulk)
+        run()
+        if stale == "bulk":
+            listed[:] = [regraded]
+        else:
+            bulk[:] = [regraded]
+        assert run()[:2] == ([(self.NEWEST, 10, False)], 0)
+        listed[:] = bulk[:] = [regraded]
+        assert run()[:2] == ([(self.NEWEST, 5, False)], 1)
 
-        def run(day, **kwargs):
-            rest.clear()
-            rows, *_ = _walk_hw1(
-                monkeypatch, ["alice"],
-                stored=cs.stored_entries(scores),
-                collected_at=f"2026-06-{day:02d}T00:00:00Z", **kwargs,
-            )
-            changes = cs.apply_updates(scores, rows)
-            [entry] = scores["assignments"]["hw1"]["entries"]
-            return changes, entry["submissions"][0]["score"], list(rest)
+    @pytest.mark.parametrize("cover_up", ["delete", "move the tag"])
+    def test_a_hand_made_release_never_lends_its_score_to_the_workflows(
+        self, monkeypatch, cover_up
+    ):
+        # A student publishes a release whose result.json has a better score
+        # and names the real release's tag, then deletes it, or also gives the
+        # workflow's release the deleted one's tag. Only the workflow's own
+        # score may ever be stored without a mark.
+        genuine = self._graded(self.NEWEST, "RA_1", 3)
+        hand_made = {
+            **self._graded(self.OLDER, "RA_2", 10, names=self.NEWEST),
+            "author": {"login": "alice"},
+        }
+        listed = [genuine, hand_made]
+        run, _ = self._collector(monkeypatch, listed)
+        both = [(self.NEWEST, 3, False), (self.OLDER, 10, True)]
+        assert run() == (both, 1, 1, 2)
+        # A marked release is always listed over REST, but not downloaded again.
+        assert run() == (both, 0, 1, 0)
+        tag = self.NEWEST if cover_up == "delete" else self.OLDER
+        listed[:] = [{**genuine, "tag_name": tag}]
+        assert [run()[0], run()[0]] == [[(tag, 3, False)]] * 2
 
-        repo, roster = "cs-principles-hw1-alice", {"alice": {"section": "B"}}
-        assert run(2) == (1, 10, [repo])
-        shown["rest"] = regraded_at
-        assert run(3, roster_meta=roster) == (1, 10, [])
-        shown["bulk"] = regraded_at
-        assert run(4, roster_meta=roster) == (1, 5, [repo])
+    def test_a_release_moved_onto_another_tag_is_downloaded(self, monkeypatch):
+        # A regrade lowers the newest score. Before the next run the student
+        # deletes that release and moves the older one onto its tag: the higher
+        # score stored under the tag must not stand in for either of them.
+        older = self._graded(self.OLDER, "RA_1", 2)
+        listed = [self._graded(self.NEWEST, "RA_2", 10), older]
+        run, _ = self._collector(monkeypatch, listed)
+        run()
+        listed[:] = [{**older, "tag_name": self.NEWEST}]
+        assert run()[0] == [(self.NEWEST, 2, False)]
 
-    def test_only_entries_that_fit_one_page_are_asked_for_in_bulk(self, monkeypatch):
+    @pytest.mark.parametrize("plant", [
+        pytest.param(lambda tag, value: {"asset_fingerprint": value}, id="value"),
+        pytest.param(lambda tag, value: {"asset_fingerprints": {tag: value}}, id="map"),
+    ])
+    def test_a_fingerprint_planted_before_an_upgrade_is_ignored(self, monkeypatch, plant):
+        # Older scripts store result.json fields they don't know, marked or not.
+        # A student stores a forged result that way, with a fingerprint for the
+        # workflow's asset in it, deletes its release and, once this script
+        # runs, moves the workflow's release onto its tag.
+        genuine = self._graded(self.NEWEST, "RA_1", 3)
+        run, scores = self._collector(monkeypatch, [genuine])
+        forged = stored_record(
+            assignment="hw1", username="alice", score=10, submission_tag=self.NEWEST
+        )
+        forged.update(plant(self.NEWEST, cs.asset_fingerprint(genuine, forged)))
+        scores["assignments"]["hw1"] = {
+            "type": "individual", "entries": [{"owner": "alice", "submissions": [forged]}],
+        }
+        assert run() == ([(self.NEWEST, 3, False)], 1, 1, 1)
+        assert run() == ([(self.NEWEST, 3, False)], 0, 0, 0)
+
+    def test_two_releases_that_swap_tags_are_downloaded(self, monkeypatch):
+        newest, older = self._graded(self.NEWEST, "RA_2", 10), self._graded(self.OLDER, "RA_1", 2)
+        listed = [newest, older]
+        run, _ = self._collector(monkeypatch, listed)
+        run()
+        listed[:] = [
+            {**newest, "tag_name": self.OLDER}, {**older, "tag_name": self.NEWEST}
+        ]
+        assert run()[0] == [(self.OLDER, 10, False), (self.NEWEST, 2, False)]
+
+    def test_an_edited_score_is_restored_unless_overridden(self, monkeypatch):
+        # As if every release were downloaded on every run: an edit lasts for
+        # as long as its `override: true` does.
+        run, scores = self._collector(monkeypatch, [self._graded(self.NEWEST, "RA_1", 3)])
+        run()
+        [entry] = scores["assignments"]["hw1"]["entries"]
+        entry["override"] = True
+        entry["submissions"][0]["score"] = 8
+        assert [run()[:2], run()[:2]] == [([(self.NEWEST, 8, False)], 0)] * 2
+        del entry["override"]
+        assert run()[:2] == ([(self.NEWEST, 3, False)], 1)
+        assert run() == ([(self.NEWEST, 3, False)], 0, 0, 0)
+
+    def test_only_entries_a_bulk_listing_can_settle_are_asked_for(self, monkeypatch):
         asked = []
         monkeypatch.setattr(cs, "bulk_submit_releases", lambda a, o, repos, t: asked.extend(repos) or {})
         monkeypatch.setattr(cs, "all_submit_releases", lambda *a: [])
         stub_no_detections(monkeypatch)
-        as_of = cs.parse_rfc3339("2026-06-02T00:00:00Z")
         most = cs.BULK_RELEASES_PER_REPO
-        _walk_hw1(monkeypatch, self.LOGINS, stored={
-            ("hw1", login): cs.StoredEntry(
-                as_of, {f"submit/{i}": {} for i in range(count)}, "2026-06-02T00:00:00Z"
-            )
-            for login, count in zip(self.LOGINS, (0, most, most + 1))
-        })
+        settled = cs.StoredSubmission({}, "x")
+        stored = {
+            ("hw1", login): {f"submit/{i}": settled for i in range(count)}
+            for login, count in {"alice": 0, "bob": most, "carol": most + 1}.items()
+        }
+        # Stored before fingerprints existed, or entered in the web app.
+        stored[("hw1", "dave")] = {"a": settled, "b": cs.StoredSubmission({}, None)}
+        marked = cs.StoredSubmission({"provenance_warning": "published by 'erin'"}, "x")
+        stored[("hw1", "erin")] = {"a": settled, "b": marked}
+        _walk_hw1(monkeypatch, [*self.LOGINS, "dave", "erin"], stored=stored)
         assert asked == ["cs-principles-hw1-bob"]
 
     @pytest.mark.parametrize("bobs", [
@@ -4838,7 +4954,7 @@ class TestWalkUsesTheBulkListing:
             id="new release",
         ),
         pytest.param(
-            lambda cls, repo: [cls._bulk_release(repo, updated_at="2026-06-02T09:00:00Z")],
+            lambda cls, repo: [cls._bulk_release(repo, node_id="RA_regraded")],
             id="regraded",
         ),
         pytest.param(
@@ -4882,75 +4998,124 @@ class TestStoredSubmissions:
     RELEASE = {
         "tag_name": "submit/2026-06-01T14-32-05Z",
         "assets": [{
-            "name": "result.json", "url": "https://api.github.com/a/1",
-            "created_at": "2026-06-01T14:33:20Z", "updated_at": "2026-06-01T14:33:21Z",
+            "name": "result.json", "node_id": "RA_1", "url": "https://api.github.com/a/1",
         }],
     }
 
-    def _stored(self, as_of="2026-06-02T00:00:00Z", **overrides):
-        record = {k: v for k, v in make_result(**overrides).items() if k != "assignment"}
+    def _stored(self, **overrides):
+        """What collecting RELEASE stores, by tag."""
+        record = stored_record(**overrides)
+        fingerprint = cs.asset_fingerprint(self.RELEASE, record)
         record["late"] = True
-        return cs.StoredEntry(
-            cs.parse_rfc3339(as_of) - cs.STORED_SUBMISSION_SKEW,
-            {record["submission"]: record},
-            as_of,
-        )
+        return {record["submission"]: cs.StoredSubmission(record, fingerprint)}
 
     def _reuse(self, stored, release=None, **overrides):
         args = dict(
             classroom_short="cs-principles", slug="hello", username="alice",
-            assignment_type="individual", renamed_from=None,
+            assignment_type="individual",
         )
         args.update(overrides)
         return cs.reusable_submission(release or self.RELEASE, stored, **args)
 
-    def test_reuses_a_stored_record_for_an_asset_older_than_the_stamp(self):
+    def test_reuses_what_was_stored_from_the_same_asset(self):
         candidate = self._reuse(self._stored())
         assert candidate["assignment"] == "hello"
         assert candidate["score"] == 10
-        # Re-derived from today's due date by the caller, like a download's.
-        assert "late" not in candidate
 
     def test_nothing_stored_or_an_unknown_tag_downloads(self):
         assert self._reuse(None) is None
         assert self._reuse(self._stored(submission_tag="submit/2026-05-01T00-00-00Z")) is None
         assert self._reuse(self._stored(), {**self.RELEASE, "tag_name": None}) is None
 
-    def test_asset_uploaded_after_the_stamp_downloads(self):
-        # A regrade re-publishes on the same tag; the asset's timestamps move.
-        assert self._reuse(self._stored(as_of="2026-06-01T14:33:00Z")) is None
-
-    def test_asset_within_the_skew_window_downloads(self):
-        assert self._reuse(self._stored(as_of="2026-06-01T14:40:00Z")) is None
-
-    def test_asset_without_timestamps_downloads(self):
-        release = {**self.RELEASE, "assets": [{"name": "result.json", "url": "u"}]}
+    @pytest.mark.parametrize("node_id", ["RA_2", "", None, 1])
+    def test_another_asset_or_one_without_an_id_downloads(self, node_id):
+        release = {**self.RELEASE, "assets": [{**self.RELEASE["assets"][0], "node_id": node_id}]}
         assert self._reuse(self._stored(), release) is None
+
+    def test_no_fingerprint_never_matches_no_fingerprint(self):
+        release = {**self.RELEASE, "assets": [{"name": "result.json"}]}
+        [(tag, submission)] = self._stored().items()
+        assert cs.asset_fingerprint(release, submission.record) is None
+        stored = {tag: submission._replace(fingerprint=None)}
+        assert self._reuse(stored, release) is None
 
     def test_anything_but_one_result_asset_downloads(self):
         assert self._reuse(self._stored(), {**self.RELEASE, "assets": []}) is None
         two = {**self.RELEASE, "assets": self.RELEASE["assets"] * 2}
         assert self._reuse(self._stored(), two) is None
 
+    @pytest.mark.parametrize("edit", [
+        pytest.param(lambda record: record.update(score=9), id="changed"),
+        pytest.param(lambda record: record["tests"][0].update(passed=False), id="changed test"),
+        pytest.param(lambda record: record.update(note="partial credit"), id="added"),
+        pytest.param(lambda record: record.pop("graded_at"), id="removed"),
+    ])
+    def test_an_edited_record_downloads(self, edit):
+        stored = self._stored(graded_at="2026-06-01T14:34:00Z")
+        assert self._reuse(stored) is not None
+        [submission] = stored.values()
+        edit(submission.record)
+        assert self._reuse(stored) is None
+
+    def test_what_collection_adds_is_not_part_of_the_fingerprint(self):
+        # Each run judges these anew, so a moved due date needs no download.
+        stored = self._stored()
+        [submission] = stored.values()
+        submission.record.update(late=False, provenance_warning="published by 'alice'")
+        assert self._reuse(stored) is not None
+
+    def test_the_web_app_rewriting_scores_json_keeps_the_fingerprint(self):
+        # JSON.parse and JSON.stringify turn 1.0 into 1 and put integer-like
+        # keys first.
+        stored = self._stored(extra={"b": [1.0, 0.1, -0.0, 1e21, 5e-324], "1": "\u00e9\ud83d"})
+        [submission] = stored.values()
+        extra = {"1": "\u00e9\ud83d", "b": [1, 0.1, 0, 1e21, 5e-324]}
+        submission.record["extra"] = extra
+        assert self._reuse(stored) is not None
+        extra["b"][1] = 0.2
+        assert self._reuse(stored) is None
+
+    def test_a_record_nested_too_deeply_to_hash_has_no_fingerprint(self, monkeypatch):
+        # json.dumps allows less nesting than json.loads (how much varies by
+        # platform, so the fake raises outright): the result still counts.
+        def too_deep(*a, **k):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(cs.json, "dumps", too_deep)
+        history, rejected, fingerprints = self._history(
+            monkeypatch, None, lambda *a: make_result()
+        )
+        assert (len(history), rejected, fingerprints) == (1, 0, {})
+
     def test_a_record_that_no_longer_validates_downloads(self):
         # The mode-flip symptom: the stored assignment_type is not today's.
         assert self._reuse(self._stored(), assignment_type="group") is None
 
-    def test_stored_entries_reads_stamped_entries_only(self):
-        scores = {"assignments": {"hello": {"type": "individual", "entries": [
-            {"owner": "Alice", "collected_at": "2026-06-02T00:00:00Z",
-             "submissions": [{"submission": "submit/x", "score": 1}, {"nope": 1}]},
-            {"owner": "bob", "submissions": [{"submission": "submit/y"}]},
-            {"owner": "carol", "collected_at": "yesterday", "submissions": []},
-        ]}}}
-        stored = cs.stored_entries(scores)
-        assert set(stored) == {("hello", "alice")}
-        entry = stored[("hello", "alice")]
-        assert entry.by_tag == {"submit/x": {"submission": "submit/x", "score": 1}}
-        assert entry.as_of == cs.parse_rfc3339("2026-06-02T00:00:00Z") - cs.STORED_SUBMISSION_SKEW
-        assert entry.collected_at == "2026-06-02T00:00:00Z"
+    def test_stored_submissions_reads_every_keyable_entry(self):
+        a = {"submission": "submit/b", "score": 2}
+        planted = {"asset_fingerprint": "x", "asset_fingerprints": {"submit/a": "x"}}
+        b = {"submission": "submit/a", **planted}
+        scores = {"assignments": {
+            "hello": {"type": "individual", "entries": [
+                {"owner": "Alice", "submissions": [a, {"nope": 1}, "nope", b],
+                 "asset_fingerprints": {"submit/b": "fb", "submit/c": "fc"}},
+                {"owner": "bob", "submissions": [a], "asset_fingerprints": ["fb"]},
+                {"owner": "carol"},
+                {"submissions": [a]},
+                "nope",
+            ]},
+            "empty": {"type": "individual", "entries": []},
+        }}
+        stored = cs.stored_submissions(scores)
+        assert stored == {
+            ("hello", "alice"): {"submit/b": (a, "fb"), "submit/a": (b, None)},
+            ("hello", "bob"): {"submit/b": (a, None)},
+            ("hello", "carol"): {},
+        }
+        assert list(stored[("hello", "alice")]) == ["submit/b", "submit/a"]
 
-    def _history(self, monkeypatch, stored, due=None):
+    def _history(self, monkeypatch, stored, download, due=None):
+        monkeypatch.setattr(cs, "download_result_asset", download)
         return cs.collect_release_history(
             "https://api.github.com", "cs50", "cs-principles-hello-alice",
             [self.RELEASE], "tok",
@@ -4958,77 +5123,104 @@ class TestStoredSubmissions:
             assignment_type="individual", renamed_from=None, due=due, stored=stored,
         )
 
-    def test_history_credits_a_reused_release_without_a_download(self, monkeypatch):
-        monkeypatch.setattr(
-            cs, "download_result_asset", lambda *a, **k: pytest.fail("must not download")
+    @pytest.mark.parametrize("due", [None, "2026-06-01T00:00:00Z", "2026-07-01T00:00:00Z"])
+    def test_a_reused_record_is_what_a_download_stores(self, monkeypatch, due):
+        # A custom autograder may write a `late` of its own.
+        due = cs.parse_rfc3339(due)
+        downloaded = self._history(
+            monkeypatch, None, lambda *a: make_result(late="custom"), due
         )
-        history, rejected = self._history(
-            monkeypatch, self._stored(), due=cs.parse_rfc3339("2026-06-01T00:00:00Z")
+        [record], rejected, fingerprints = downloaded
+        tag = self.RELEASE["tag_name"]
+        assert (rejected, list(fingerprints)) == (0, [tag])
+        assert "assignment" not in record
+        assert record.get("late") == (None if due is None else due.month == 6)
+        reused = self._history(
+            monkeypatch,
+            {tag: cs.StoredSubmission({**record, "late": "stale"}, fingerprints[tag])},
+            lambda *a: pytest.fail("must not download"), due,
         )
-        assert rejected == 0
-        assert len(history) == 1 and "assignment" not in history[0]
-        assert history[0]["late"] is True
+        assert reused == downloaded
 
-    def test_history_downloads_when_nothing_is_stored(self, monkeypatch):
-        calls: list[str] = []
-        monkeypatch.setattr(
-            cs, "download_result_asset",
-            lambda api_url, release, token: calls.append(release["tag_name"]) or make_result(),
+    @pytest.mark.parametrize("error", [
+        cs.AssetMissingError("result.json asset missing"), ValueError("too large"),
+        http_error(404), http_error(500),
+    ], ids=["missing", "malformed", "HTTP 404", "HTTP 500"])
+    def test_a_failed_download_never_falls_back_to_the_stored_record(self, monkeypatch, error):
+        def failing(*a):
+            raise error
+
+        stored = self._stored()
+        [submission] = stored.values()
+        submission.record["score"] = 9
+        assert self._history(monkeypatch, stored, failing) == ([], 0, {})
+
+    def test_result_json_never_sets_a_fingerprint(self, monkeypatch):
+        tag, planted = self.RELEASE["tag_name"], "0" * 64
+        [record], _, fingerprints = self._history(
+            monkeypatch, None,
+            lambda *a: make_result(asset_fingerprints={tag: planted}),
         )
-        history, _ = self._history(monkeypatch, None)
-        assert calls == [self.RELEASE["tag_name"]] and len(history) == 1
-
-
-class TestEntryStamp:
-    def _row(self, **kwargs):
-        return cs.build_entry_row(
-            "hello", "individual", "alice", cs.MemberAttribution(None, None), {}, [], **kwargs
+        row = cs.build_entry_row(
+            "hello", "individual", "alice", cs.MemberAttribution(None, None), {},
+            [record], fingerprints,
         )
+        assert row["asset_fingerprints"] == {tag: cs.asset_fingerprint(self.RELEASE, record)}
+        assert row["asset_fingerprints"][tag] != planted
 
-    def test_build_entry_row_carries_the_stamp_when_given(self):
-        assert self._row(collected_at="2026-06-02T00:00:00Z")["collected_at"] == "2026-06-02T00:00:00Z"
-        assert "collected_at" not in self._row()
-
-    def test_same_submission_ignores_the_stamp(self):
-        a = {"owner": "alice", "submissions": [], "collected_at": "2026-06-01T00:00:00Z"}
-        b = {"owner": "alice", "submissions": [], "collected_at": "2026-06-02T00:00:00Z"}
-        assert cs.same_submission(a, b)
-        assert not cs.same_submission(a, {**b, "submissions": [{"score": 1}]})
-
-    def _scores(self, entry):
-        return {"schema": cs.SCORES_SCHEMA_V1, "assignments": {
-            "hello": {"type": "individual", "entries": [entry]}
-        }}
-
-    def _update(self, **fields):
-        return {"_assignment": "hello", "_type": "individual", "owner": "alice",
-                "submissions": [], "collected_at": "2026-06-02T00:00:00Z", **fields}
-
-    def test_apply_updates_stamps_an_unchanged_unstamped_entry_without_counting(self):
-        scores = self._scores({"owner": "alice", "submissions": []})
-        assert cs.apply_updates(scores, [self._update()]) == 0
-        assert scores["assignments"]["hello"]["entries"][0]["collected_at"] == "2026-06-02T00:00:00Z"
-
-    def test_apply_updates_keeps_the_older_stamp_on_an_unchanged_entry(self):
-        scores = self._scores(
-            {"owner": "alice", "submissions": [], "collected_at": "2026-06-01T00:00:00Z"}
+    def test_an_entry_without_fingerprints_has_no_field_for_them(self):
+        row = cs.build_entry_row(
+            "hello", "individual", "alice", cs.MemberAttribution(None, None), {}, [], {}
         )
-        assert cs.apply_updates(scores, [self._update()]) == 0
-        assert scores["assignments"]["hello"]["entries"][0]["collected_at"] == "2026-06-01T00:00:00Z"
+        assert "asset_fingerprints" not in row
 
-    def test_apply_updates_writes_the_new_stamp_with_a_changed_entry(self):
-        scores = self._scores(
-            {"owner": "alice", "submissions": [], "collected_at": "2026-06-01T00:00:00Z"}
+    def test_a_submission_is_stored_under_its_releases_tag(self, monkeypatch):
+        [record], _, fingerprints = self._history(
+            monkeypatch, None, lambda *a: make_result(submission_tag="submit/another")
         )
-        assert cs.apply_updates(scores, [self._update(submissions=[{"score": 1}])]) == 1
-        entry = scores["assignments"]["hello"]["entries"][0]
-        assert entry["collected_at"] == "2026-06-02T00:00:00Z"
-        assert entry["submissions"] == [{"score": 1}]
+        assert record["submission"] == self.RELEASE["tag_name"]
+        assert list(fingerprints) == [self.RELEASE["tag_name"]]
 
-    def test_apply_updates_leaves_an_override_entry_alone(self):
-        scores = self._scores({"owner": "alice", "submissions": [], "override": True})
-        assert cs.apply_updates(scores, [self._update()]) == 0
-        assert "collected_at" not in scores["assignments"]["hello"]["entries"][0]
+
+def test_main_reuses_what_the_last_run_wrote(tmp_path, monkeypatch):
+    # Through scores.json on disk, for a login that isn't lowercase.
+    classroom = write_minimal_classroom(tmp_path)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("GITHUB_REPOSITORY_OWNER", "cs50")
+    monkeypatch.setenv("CLASSROOM50_SERVICE_TOKEN", "token")
+    stub_team_members(monkeypatch, ["Alice"])
+    release = bot_release(
+        "submit/2026-06-01T14-32-05Z", published_at="2026-06-01T14:34:00Z"
+    )
+    release["assets"][0]["node_id"] = "RA_1"
+    calls: list[str] = []
+
+    def bulk_listing(api_url, owner, repos, token):
+        calls.extend("bulk" for _ in repos)
+        return {repo: [release] for repo in repos}
+
+    monkeypatch.setattr(cs, "bulk_submit_releases", bulk_listing)
+    monkeypatch.setattr(
+        cs, "all_submit_releases", lambda *a: calls.append("list") or [release]
+    )
+    monkeypatch.setattr(
+        cs, "download_result_asset",
+        lambda *a: calls.append("download") or make_result(username="Alice"),
+    )
+    monkeypatch.setattr(cs.RepoIndex, "prefetch", lambda self, names: None)
+    monkeypatch.setattr(cs.RepoIndex, "contains", lambda self, name: True)
+    monkeypatch.setattr(cs, "grant_classroom_team_access", lambda **kwargs: None)
+    monkeypatch.setattr(cs._OPENER, "open", lambda *a, **k: pytest.fail("no network"))
+
+    def run():
+        calls.clear()
+        assert cs.main() == 0
+        scores = json.loads((classroom / "scores.json").read_text())
+        return scores["assignments"]["hello"]["entries"], list(calls)
+
+    entries, first = run()
+    assert first == ["list", "download"]
+    assert run() == (entries, ["bulk"])
 
 
 class TestRequestWindow:
@@ -5093,7 +5285,7 @@ def test_collect_release_history_skips_a_deeply_nested_result_json(monkeypatch, 
         raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(cs, "download_result_asset", nested)
-    history, rejected = cs.collect_release_history(
+    history, rejected, _ = cs.collect_release_history(
         "https://api.github.com", "cs50", "cs-principles-hw1-alice",
         [bot_release("submit/2026-06-01T10-00-00Z")], "token",
         classroom_short="cs-principles", slug="hw1", username="alice",
@@ -5107,11 +5299,12 @@ def _history_for(monkeypatch, release, payload_extra=None):
     payload = make_result(classroom="cs-principles", assignment="hw1", username="alice")
     payload.update(payload_extra or {})
     monkeypatch.setattr(cs, "download_result_asset", lambda *a, **k: dict(payload))
-    return cs.collect_release_history(
+    history, rejected, _ = cs.collect_release_history(
         "https://api.github.com", "cs50", "cs-principles-hw1-alice", [release], "token",
         classroom_short="cs-principles", slug="hw1", username="alice",
         assignment_type="individual", renamed_from=None, due=None,
     )
+    return history, rejected
 
 
 def test_hand_published_release_is_collected_and_marked(monkeypatch, capsys):

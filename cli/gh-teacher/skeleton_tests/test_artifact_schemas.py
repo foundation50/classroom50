@@ -503,20 +503,14 @@ class TestScoresSchema:
             })
             assert _errs(SCORES_V, doc) != []
 
-    def test_entry_collected_at_accepted(self):
-        # The per-entry stamp the collector's release reuse keys on; same
-        # timestamp shape as the bucket's.
-        doc = _scores({
-            "hello": _individual_bucket([{**_entry(), "collected_at": "2026-06-01T15:00:00Z"}]),
-        })
-        assert _errs(SCORES_V, doc) == []
-
-    def test_entry_collected_at_malformed_rejected(self):
-        for bad in ("2026-06-01", "2026-06-01T15:00:00+02:00", ""):
-            doc = _scores({
-                "hello": _individual_bucket([{**_entry(), "collected_at": bad}]),
-            })
-            assert _errs(SCORES_V, doc) != []
+    def test_asset_fingerprints_are_sha256_digests_by_tag(self):
+        for value, ok in (
+            ("0123456789abcdef" * 4, True), ("0123456789ABCDEF" * 4, False),
+            ("0123456789abcdef", False), ("", False), (None, False),
+        ):
+            entry = _entry(asset_fingerprints={"submit/2026-06-01T15-00-00Z-abc1234": value})
+            doc = _scores({"hello": _individual_bucket([entry])})
+            assert (_errs(SCORES_V, doc) == []) is ok
 
     def test_bucket_detected_accepted(self):
         # An assignment that skips grading keeps `entries` empty and records

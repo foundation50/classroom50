@@ -444,12 +444,6 @@ def main() -> int:
                 )
                 failed_classrooms.append(classroom_short)
 
-        # What the last run stored, so a release it already read is credited
-        # from scores.json rather than downloaded again, and the stamp for the
-        # entries this run writes from a REST listing: the walk starts now, so
-        # an asset uploaded before this instant is seen by those reads.
-        stored = stored_entries(scores)
-        walk_started = utc_now_iso()
         try:
             updates, mode_flip_assignments, collected, detected = collect_classroom(
                 api_url=api_url,
@@ -462,8 +456,7 @@ def main() -> int:
                 assignment_filter=assignment_filter,
                 repo_index=repo_index,
                 team_members=team_members,
-                stored=stored,
-                collected_at=walk_started,
+                stored=stored_submissions(scores),
             )
         except urllib.error.HTTPError as exc:
             # Auth (401/403) and synthetic-network (599) failures on COLLECTION
@@ -1369,85 +1362,105 @@ def collect_detected(
     return assignment_type, records, visited
 
 
-class StoredEntry(NamedTuple):
-    """One owner's entry as scores.json holds it: its submissions by tag, its
-    `collected_at` stamp, and `as_of`, the stamp less STORED_SUBMISSION_SKEW.
-    The stamp is when the run that last wrote the entry from a REST listing
-    started reading. A release whose result.json asset was uploaded before
-    `as_of` was read by that run, so its stored record stands in for the
-    download (see reusable_submission)."""
-
-    as_of: datetime.datetime
-    by_tag: dict[str, dict[str, Any]]
-    collected_at: str
+# Fields collection adds to a submission. Every run judges them anew, so it
+# drops any copy that result.json or scores.json carries.
+COLLECTED_FIELDS = ("late", "provenance_warning")
 
 
-# Slack between the runner's clock and GitHub's asset timestamps. An asset
-# uploaded this close to an entry's stamp is downloaded rather than credited
-# from the store, until a change found over REST moves the entry's stamp.
-STORED_SUBMISSION_SKEW = datetime.timedelta(minutes=10)
+class StoredSubmission(NamedTuple):
+    """A submission as scores.json holds it, with the fingerprint its entry
+    holds for it, if any (see asset_fingerprint)."""
+
+    record: dict[str, Any]
+    fingerprint: str | None
 
 
-def stored_entries(scores: dict[str, Any]) -> dict[tuple[str, str], StoredEntry]:
-    """(slug, lowercased owner) -> StoredEntry for every entry that carries a
-    parseable `collected_at`. An entry without one (written before the stamp
-    existed, or hand-edited) is absent: every release of its repo is
-    downloaded, and apply_updates stamps it for the next run."""
-    stored: dict[tuple[str, str], StoredEntry] = {}
+def stored_submissions(
+    scores: dict[str, Any],
+) -> dict[tuple[str, str], dict[str, StoredSubmission]]:
+    """(slug, lowercased owner) -> that entry's submissions by tag, in stored
+    order: what reusable_submission can credit without a download.
+
+    Fingerprints are read from the entry, never from a submission. Collection
+    stores result.json fields it doesn't know, so a student could have put one
+    there, even before this script knew fingerprints."""
+    stored: dict[tuple[str, str], dict[str, StoredSubmission]] = {}
     for slug, bucket in scores["assignments"].items():
         for entry in bucket.get("entries") or []:
-            if not isinstance(entry, dict):
+            owner = row_key(entry) if isinstance(entry, dict) else None
+            if owner is None:
                 continue
-            owner = row_key(entry)
-            as_of = parse_rfc3339(entry.get("collected_at"))
-            if owner is None or as_of is None:
-                continue
-            by_tag = {
-                record["submission"]: record
+            fingerprints = entry.get("asset_fingerprints")
+            if not isinstance(fingerprints, dict):
+                fingerprints = {}
+            stored[(slug, owner)] = {
+                tag: StoredSubmission(record, fingerprints.get(tag))
                 for record in entry.get("submissions") or []
-                if isinstance(record, dict) and isinstance(record.get("submission"), str)
+                if isinstance(record, dict)
+                and isinstance(tag := record.get("submission"), str)
             }
-            stored[(slug, owner)] = StoredEntry(
-                as_of - STORED_SUBMISSION_SKEW, by_tag, entry["collected_at"]
-            )
     return stored
+
+
+def asset_fingerprint(
+    release: dict[str, Any], record: dict[str, Any]
+) -> str | None:
+    """A hash of the node ID of `release`'s result.json asset and of what
+    `record` stores from that asset.
+
+    GitHub never changes an asset's bytes under its ID: a regrade uploads a new
+    asset. So a stored record that still gives the fingerprint it was stored
+    with is what downloading the release's asset would store. A new asset, one
+    that came with another release moved onto the tag, or an edit to the record
+    changes the fingerprint. None, so nothing is reused, unless there is exactly
+    one result.json asset, with an ID, and the record isn't nested too deeply to
+    hash."""
+    assets = result_assets(release)
+    asset_id = assets[0].get("node_id") if len(assets) == 1 else None
+    if not isinstance(asset_id, str) or not asset_id:
+        return None
+    content = {
+        k: v for k, v in record.items() if k != "assignment" and k not in COLLECTED_FIELDS
+    }
+
+    def number(text: str) -> float | int:
+        value = float(text)
+        return int(value) if value.is_integer() else value
+
+    try:
+        # A score override in the web app rewrites all of scores.json, and
+        # JavaScript writes 1.0 as 1: both have to give the same hash.
+        canonical = json.loads(
+            json.dumps([asset_id, content], sort_keys=True), parse_float=number
+        )
+        return hashlib.sha256(json.dumps(canonical).encode("utf-8")).hexdigest()
+    except RecursionError:
+        # json.dumps allows less nesting than the json.loads that read the
+        # asset; one hostile release must not abort the run.
+        return None
 
 
 def reusable_submission(
     release: dict[str, Any],
-    stored: StoredEntry | None,
+    stored: dict[str, StoredSubmission] | None,
     *,
     classroom_short: str,
     slug: str,
     username: str,
     assignment_type: str,
-    renamed_from: str | None,
 ) -> dict[str, Any] | None:
-    """The stored record for `release` as a result.json candidate, when the
-    download would only fetch what scores.json already holds: the tag is
-    stored, the release carries exactly the one result.json asset the download
-    accepts, that asset was uploaded before the entry's stamp (a regrade
-    re-publishes on the same tag, and the asset's timestamps move with it),
-    and the record still validates under today's manifest. Anything else, a
-    mode flip included, is None and read from GitHub, so a stale or edited
-    stored copy never outlives the asset."""
-    tag = release.get("tag_name")
-    if stored is None or not isinstance(tag, str):
+    """The record `stored` under `release`'s tag as a result.json candidate, or
+    None when the release must be downloaded: nothing is stored under the tag,
+    the record isn't what an earlier run stored from the asset the release has
+    now (see asset_fingerprint), or it no longer validates under today's
+    manifest, as after a mode flip."""
+    submission = (stored or {}).get(release.get("tag_name") or "")
+    if submission is None or submission.fingerprint is None:
         return None
-    record = stored.by_tag.get(tag)
-    if record is None:
+    if submission.fingerprint != asset_fingerprint(release, submission.record):
         return None
-    assets = result_assets(release)
-    if len(assets) != 1:
-        return None
-    for field in ("created_at", "updated_at"):
-        uploaded = parse_rfc3339(assets[0].get(field))
-        if uploaded is None or uploaded >= stored.as_of:
-            return None
-    # `late` is re-derived from today's due date by the caller, like a
-    # download's; the bucket-key `assignment` is what validate_result checks.
-    candidate = {k: v for k, v in record.items() if k != "late"}
-    candidate["assignment"] = slug
+    # The bucket-key `assignment` isn't stored, but validate_result checks it.
+    candidate = {**submission.record, "assignment": slug}
     try:
         validate_result(
             candidate,
@@ -1455,7 +1468,6 @@ def reusable_submission(
             slug,
             username,
             expected_type=assignment_type,
-            renamed_from=renamed_from,
         )
     except ValueError:
         return None
@@ -1464,24 +1476,23 @@ def reusable_submission(
 
 def settled_releases(
     listed: list[dict[str, Any]] | None,
-    stored: StoredEntry | None,
+    stored: dict[str, StoredSubmission] | None,
     *,
     classroom_short: str,
     slug: str,
     username: str,
     assignment_type: str,
-    renamed_from: str | None,
 ) -> list[dict[str, Any]] | None:
     """The releases of a repo its bulk_submit_releases listing settles, or None
     when it needs a REST listing.
 
-    Settled means the listing, newest-published first as REST orders it, names
-    exactly the stored submissions in their stored order, each release is the
-    workflow's, and collect_release_history would credit each one from `stored`
-    without a download, which the bulk listing can't serve. Anything else is
-    for REST to decide. A release missing from the listing is never taken as
-    deleted, and a login GraphQL withholds never becomes a provenance
-    warning."""
+    Settled means the listing, newest-published first, names exactly the stored
+    submissions in their stored order, each release is the workflow's, and
+    collect_release_history would credit each one from `stored` without a
+    download, which the bulk listing can't serve. Anything else is for REST to
+    decide, including the order where REST doesn't go by publication. A release
+    missing from the listing is never taken as deleted, and a login GraphQL
+    withholds never becomes a provenance warning."""
     if not listed or stored is None:
         return None
     published: dict[str, datetime.datetime] = {}
@@ -1496,7 +1507,6 @@ def settled_releases(
             slug=slug,
             username=username,
             assignment_type=assignment_type,
-            renamed_from=renamed_from,
         )
         if reusable is None:
             return None
@@ -1506,7 +1516,7 @@ def settled_releases(
     newest_first = sorted(
         listed, key=lambda release: published[release["tag_name"]], reverse=True
     )
-    if [release["tag_name"] for release in newest_first] != list(stored.by_tag):
+    if [release["tag_name"] for release in newest_first] != list(stored):
         return None
     return newest_first
 
@@ -1524,21 +1534,23 @@ def collect_release_history(
     assignment_type: str,
     renamed_from: str | None,
     due: datetime.datetime | None,
-    stored: "StoredEntry | None" = None,
-) -> tuple[list[dict[str, Any]], int]:
+    stored: dict[str, StoredSubmission] | None = None,
+) -> tuple[list[dict[str, Any]], int, dict[str, str]]:
     """One repo's creditable submissions, newest first, as
-    (history, validation_rejected).
+    (history, validation_rejected, fingerprints).
 
     Each release's result.json is downloaded and validated independently; a
     single bad/missing one warns and is skipped without dropping the others.
-    A release the last run already read is credited from `stored`, the
-    owner's entry as that run wrote it, instead (see reusable_submission).
+    A release whose result `stored` (the owner's submissions by tag) already
+    holds is credited from there instead (see reusable_submission).
     `validation_rejected` counts releases present and downloaded but FAILED
     validate_result (the mode-flip / identity-mismatch symptom), kept distinct
     from a benign download error or missing asset so the caller's "mode flipped"
-    warning fires only on the real symptom."""
+    warning fires only on the real symptom. `fingerprints` holds each
+    submission's asset_fingerprint by tag, for the next run."""
     history: list[dict[str, Any]] = []
     validation_rejected = 0
+    fingerprints: dict[str, str] = {}
     for release in releases:
         candidate = reusable_submission(
             release,
@@ -1547,7 +1559,6 @@ def collect_release_history(
             slug=slug,
             username=username,
             assignment_type=assignment_type,
-            renamed_from=renamed_from,
         )
         if candidate is None:
             try:
@@ -1597,6 +1608,14 @@ def collect_release_history(
                 validation_rejected += 1
                 continue
 
+        for field in COLLECTED_FIELDS:
+            candidate.pop(field, None)
+        # The release's own tag, whatever the payload names: the next run looks
+        # the record up by it (see reusable_submission).
+        candidate["submission"] = release["tag_name"]
+        fingerprint = asset_fingerprint(release, candidate)
+        if fingerprint is not None:
+            fingerprints[release["tag_name"]] = fingerprint
         # Lateness is advisory, marked per submission on the record itself
         # (each carries its own datetime).
         if due is not None and not mark_late(candidate, due):
@@ -1605,9 +1624,8 @@ def collect_release_history(
                 f"{candidate.get('datetime')!r} is not an RFC 3339 timestamp; "
                 f"cannot mark lateness"
             )
-        # Judged from the release metadata, never the payload: strip any copy a
-        # hand-written result.json carries. See release_provenance_problem.
-        candidate.pop("provenance_warning", None)
+        # Judged from the release metadata, never the payload. See
+        # release_provenance_problem.
         problem = release_provenance_problem(release)
         if problem is not None:
             candidate["provenance_warning"] = problem
@@ -1620,7 +1638,7 @@ def collect_release_history(
         # `assignment`. Keeps result/v1 shape: owner + assignment_type +
         # submitted_by, no usernames.
         history.append({k: v for k, v in candidate.items() if k != "assignment"})
-    return history, validation_rejected
+    return history, validation_rejected, fingerprints
 
 
 class MemberAttribution(NamedTuple):
@@ -1727,18 +1745,17 @@ def build_entry_row(
     attribution: MemberAttribution,
     roster_meta: dict[str, dict[str, str]],
     history: list[dict[str, Any]],
-    collected_at: str | None = None,
+    fingerprints: dict[str, str],
 ) -> dict[str, Any]:
     """The gradebook entry: identity/keying at the top, the full per-submission
     detail ONLY inside `submissions` (newest first). `owner` is the stable
     per-bucket key (repo owner from the <classroom>-<assignment>-<username>
     formula), invariant across re-collects even when a group's member set
     changes, so apply_updates replaces the entry in place. For a group or team
-    entry `member_usernames` sits right after `owner`. `collected_at` is the
-    entry's stamp, kept so the next run can tell which releases it already
-    holds (see StoredEntry). `_assignment` / `_type`
-    are transport-only hints for apply_updates (bucket slug + type), stripped
-    on store."""
+    entry `member_usernames` sits right after `owner`. `fingerprints` becomes
+    `asset_fingerprints` (see stored_submissions). `_assignment` / `_type` are
+    transport-only hints for apply_updates (bucket slug + type), stripped on
+    store."""
     entry_row: dict[str, Any] = {
         "_assignment": slug,
         "_type": assignment_type,
@@ -1748,8 +1765,6 @@ def build_entry_row(
         entry_row["member_usernames"] = list(attribution.members)
     if attribution.team_slug is not None:
         entry_row["team_slug"] = attribution.team_slug
-    if collected_at is not None:
-        entry_row["collected_at"] = collected_at
     # Best-effort roster join: attach non-blank display metadata for the owner
     # when the roster carries a row. Missing/blank is fine (the team, not the
     # roster, drives enrollment).
@@ -1760,6 +1775,8 @@ def build_entry_row(
             if value:
                 entry_row[field] = value
     entry_row["submissions"] = history
+    if fingerprints:
+        entry_row["asset_fingerprints"] = fingerprints
     return entry_row
 
 
@@ -1778,7 +1795,6 @@ class OwnerOutcome(NamedTuple):
     team_read_failed: bool = False
 
 
-
 def collect_classroom(
     *,
     api_url: str,
@@ -1791,8 +1807,7 @@ def collect_classroom(
     assignment_filter: str = "",
     repo_index: RepoIndex | None = None,
     team_members: "TeamMembers | None" = None,
-    stored: dict[tuple[str, str], StoredEntry] | None = None,
-    collected_at: str | None = None,
+    stored: dict[tuple[str, str], dict[str, StoredSubmission]] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -1824,9 +1839,8 @@ def collect_classroom(
     one assignment, the web app's per-assignment "Sync now" scope. Sibling
     assignments' buckets in scores.json are untouched (apply_updates upserts).
 
-    `stored` (see stored_entries) is what the last run wrote, so a release it
-    already read is credited without a download; `collected_at` is the stamp
-    for every entry this run writes from a REST listing (see StoredEntry).
+    `stored` (see stored_submissions) is what scores.json holds, so a release
+    whose result is already there is credited without a download.
     """
     roster_meta = roster_meta or {}
     stored = stored or {}
@@ -2013,14 +2027,9 @@ def collect_classroom(
             releases = settled_releases(
                 bulk_listing, owner_stored,
                 classroom_short=classroom_short, slug=slug, username=username,
-                assignment_type=assignment_type, renamed_from=renamed_from,
+                assignment_type=assignment_type,
             )
-            if releases is not None:
-                # Only a REST listing moves the stamp. GraphQL may not show a
-                # regrade yet, and a newer stamp would pass it off as read.
-                stamp = owner_stored.collected_at
-            else:
-                stamp = collected_at
+            if releases is None:
                 try:
                     releases = all_submit_releases(api_url, org, repo_name, service_token)
                 except urllib.error.HTTPError as exc:
@@ -2044,7 +2053,7 @@ def collect_classroom(
                 record, read = detector.detect(username, repo_name)
                 return OwnerOutcome(detected=record, visited=read)
 
-            history, validation_rejected = collect_release_history(
+            history, validation_rejected, fingerprints = collect_release_history(
                 api_url, org, repo_name, releases, service_token,
                 classroom_short=classroom_short, slug=slug, username=username,
                 assignment_type=assignment_type, renamed_from=renamed_from, due=due,
@@ -2078,7 +2087,7 @@ def collect_classroom(
 
             entry_row = build_entry_row(
                 slug, assignment_type, username, attribution, roster_meta, history,
-                collected_at=stamp,
+                fingerprints,
             )
             log_repo(org, repo_name, f"{len(history)} graded submission(s) collected")
             # Graded now, so a detected record from an earlier run is stale.
@@ -2101,16 +2110,20 @@ def collect_classroom(
                 detected_visited.add(username.lower())
                 continue
             targets.append((username, repo_name))
-        # Only a repo with stored submissions that fit one page can be settled
-        # by its bulk listing.
+        # Only a repo whose stored submissions fit one page, and all have a
+        # fingerprint and no warning, can be settled by its bulk listing.
         listed = bulk_submit_releases(
             api_url,
             org,
             [
                 repo
                 for username, repo in targets
-                if (entry_stored := stored.get((slug, username.lower()))) is not None
-                and 0 < len(entry_stored.by_tag) <= BULK_RELEASES_PER_REPO
+                if (owner_stored := stored.get((slug, username.lower())))
+                and len(owner_stored) <= BULK_RELEASES_PER_REPO
+                and all(
+                    s.fingerprint is not None and "provenance_warning" not in s.record
+                    for s in owner_stored.values()
+                )
             ],
             service_token,
         )
@@ -3078,11 +3091,6 @@ def apply_updates(scores: dict[str, Any], updates: Iterable[dict[str, Any]]) -> 
         if existing.get("override") is True:
             continue
         if same_submission(existing, entry):
-            # An entry from before the stamp existed had every release read
-            # from GitHub this run (nothing was stored to reuse), so it gets
-            # one. Bookkeeping, not a change.
-            if "collected_at" not in existing and "collected_at" in entry:
-                existing["collected_at"] = entry["collected_at"]
             continue
         # A group re-collect that drops a previously-credited member (e.g., a
         # teammate who left the classroom team but is still a repo collaborator)
@@ -3164,16 +3172,10 @@ def row_key(record: dict[str, Any]) -> str | None:
     return None
 
 
-# Entry fields the collector writes for its own bookkeeping, never part of
-# what makes two entries the same submission.
-ENTRY_BOOKKEEPING_FIELDS = ("override", "collected_at")
-
-
 def same_submission(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """Field-equal comparison ignoring the bookkeeping fields (collect-side
-    only)."""
-    a_copy = {k: v for k, v in a.items() if k not in ENTRY_BOOKKEEPING_FIELDS}
-    b_copy = {k: v for k, v in b.items() if k not in ENTRY_BOOKKEEPING_FIELDS}
+    """Field-equal comparison ignoring `override` (collect-side only)."""
+    a_copy = {k: v for k, v in a.items() if k != "override"}
+    b_copy = {k: v for k, v in b.items() if k != "override"}
     return a_copy == b_copy
 
 
@@ -3875,8 +3877,8 @@ def _bulk_release_query(
         "nodes { tag_name: tagName draft: isDraft published_at: publishedAt "
         "author { login } "
         f"assets: releaseAssets(first: {BULK_ASSETS_PER_RELEASE}) {{ "
-        "pageInfo { hasNextPage } nodes { name created_at: createdAt "
-        "updated_at: updatedAt uploader: uploadedBy { login } } } } } }"
+        "pageInfo { hasNextPage } nodes { name node_id: id "
+        "uploader: uploadedBy { login } } } } } }"
     )
     _status, body, _headers = _http_request(
         "POST",

@@ -12,7 +12,7 @@ name: Collect Scores
 # through each expected `<classroom>-<assignment>-<username>` repo's
 # `submit/*` releases (several repos at a time, after a bulk GraphQL read
 # that settles the repos with nothing new) and downloads `result.json` from
-# each release scores.json does not already hold. Single-writer by design:
+# each release it can't credit from scores.json. Single-writer by design:
 # no concurrent ingest, no per-student dispatch event, no broad cross-repo
 # write secret.
 
