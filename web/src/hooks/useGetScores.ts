@@ -75,8 +75,9 @@ type ScoreEntry = {
   submissions: SubmissionRecord[]
   override?: boolean
   // Collector bookkeeping (scores-v1 entry `collected_at`): when the run that
-  // last wrote this entry started reading, so the next run can skip
-  // re-downloading releases it already holds. Never shown; preserved on RMW.
+  // last wrote this entry from a REST release listing started reading, so the
+  // next run can skip re-downloading releases it already holds. Never shown;
+  // preserved on RMW.
   collected_at?: string
 }
 

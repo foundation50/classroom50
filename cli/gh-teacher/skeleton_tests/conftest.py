@@ -47,8 +47,10 @@ probe_token = _load_module("probe_token", _SCRIPTS_DIR / "probe_token.py")
 def _fresh_request_window():
     """collect_scores paces requests per rolling minute across the process,
     and the suite issues thousands of fake requests a second: each test starts
-    with an empty window so none of them waits a minute out."""
+    with an empty window so none of them waits a minute out. Its count of failed
+    bulk listings is per process too, and starts at zero."""
     collect_scores._request_times.clear()
+    collect_scores._bulk_failures = 0
     yield
 
 

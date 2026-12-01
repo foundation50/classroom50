@@ -9,6 +9,7 @@ the roster CSV parser, and the deterministic repo-name formula.
 from __future__ import annotations
 
 import csv
+import http.client
 import json
 import os
 import pathlib
@@ -4299,6 +4300,7 @@ def test_collect_classroom_stamps_entries_and_reuses_stored_releases(monkeypatch
         return _owner_from_release(api_url, release, token)
 
     monkeypatch.setattr(cs, "all_submit_releases", releases)
+    monkeypatch.setattr(cs, "bulk_submit_releases", lambda *a: {})
     monkeypatch.setattr(cs, "download_result_asset", download)
     results, *_ = _walk_hw1(
         monkeypatch, ["alice", "bob"], collected_at="2026-06-02T00:00:00Z"
@@ -4317,6 +4319,565 @@ def test_collect_classroom_stamps_entries_and_reuses_stored_releases(monkeypatch
     assert cs.apply_updates(scores, again) == 0
 
 
+def _graphql_release(tag="submit/2026-06-01T10-00-00Z", **overrides):
+    """One release node as the bulk query returns it, published by the workflow."""
+    bot = {"login": cs.AUTOGRADE_RELEASE_AUTHOR}
+    asset = {
+        "name": "result.json", "uploader": bot,
+        "created_at": "2026-06-01T10:01:00Z", "updated_at": "2026-06-01T10:01:00Z",
+    }
+    return {
+        "tag_name": tag, "draft": False, "author": bot,
+        "published_at": "2026-06-01T10:01:00Z",
+        "assets": _graphql_connection([asset]),
+        **overrides,
+    }
+
+
+def _graphql_connection(nodes, more=False):
+    return {"pageInfo": {"hasNextPage": more}, "nodes": nodes}
+
+
+def _graphql_repo(*releases, more=False):
+    return {"releases": _graphql_connection(list(releases), more)}
+
+
+class TestBulkSubmitReleases:
+    def _bulk(self, monkeypatch, repos, respond):
+        """bulk_submit_releases over `repos`, each query answered by
+        `respond({alias: repo name})`. Returns (result, request bodies)."""
+        requests: list[dict] = []
+
+        def fake_request(method, url, token, *, accept, body, reject):
+            assert (method, url) == ("POST", "https://api.github.com/graphql")
+            request = json.loads(body)
+            requests.append(request)
+            names = {k: v for k, v in request["variables"].items() if k != "owner"}
+            return 200, json.dumps(respond(names)).encode(), {}
+
+        monkeypatch.setattr(cs, "_http_request", fake_request)
+        listed = cs.bulk_submit_releases("https://api.github.com", "cs50", repos, "tok")
+        return listed, requests
+
+    def test_records_have_the_rest_shape_less_the_asset_url(self, monkeypatch):
+        listed, [request] = self._bulk(
+            monkeypatch, ["hw1-alice"],
+            lambda names: {"data": {alias: _graphql_repo(_graphql_release()) for alias in names}},
+        )
+        bot = {"login": "github-actions[bot]"}
+        assert listed == {"hw1-alice": [{
+            "tag_name": "submit/2026-06-01T10-00-00Z", "draft": False, "author": bot,
+            "published_at": "2026-06-01T10:01:00Z",
+            "assets": [{
+                "name": "result.json", "uploader": bot,
+                "created_at": "2026-06-01T10:01:00Z", "updated_at": "2026-06-01T10:01:00Z",
+            }],
+        }]}
+        # Names are variables, so one can't change the query.
+        assert request["variables"] == {"owner": "cs50", "r0": "hw1-alice"}
+        assert "alice" not in request["query"]
+
+    def test_drafts_and_other_tags_are_filtered_like_the_rest_listing(self, monkeypatch):
+        repo = _graphql_repo(
+            _graphql_release("v1.0"),
+            _graphql_release("submit/b", draft=True),
+            _graphql_release("submit/a"),
+        )
+        listed, _ = self._bulk(monkeypatch, ["x"], lambda names: {"data": {"r0": repo}})
+        assert [r["tag_name"] for r in listed["x"]] == ["submit/a"]
+
+    def test_repos_are_split_over_queries(self, monkeypatch):
+        repos = [f"repo-{i}" for i in range(cs.BULK_REPOS_PER_QUERY + 1)]
+        listed, requests = self._bulk(
+            monkeypatch, repos,
+            # Each repo's tag carries its name, so a mixed-up alias would show.
+            lambda names: {"data": {
+                alias: _graphql_repo(_graphql_release(f"submit/{repo}"))
+                for alias, repo in names.items()
+            }},
+        )
+        assert len(requests) == 2
+        assert {repo: r["tag_name"] for repo, [r] in listed.items()} == {
+            repo: f"submit/{repo}" for repo in repos
+        }
+
+    def test_no_repos_is_no_request(self, monkeypatch):
+        assert self._bulk(monkeypatch, [], lambda names: pytest.fail("no query")) == ({}, [])
+
+    @pytest.mark.parametrize("repo", [
+        None,
+        {"releases": None},
+        _graphql_repo(_graphql_release(), more=True),
+        _graphql_repo(_graphql_release(), None),
+        _graphql_repo(_graphql_release(assets=None)),
+        _graphql_repo(_graphql_release(assets=_graphql_connection([None]))),
+        _graphql_repo(_graphql_release(assets=_graphql_connection([], more=True))),
+        {"releases": {"nodes": [_graphql_release()]}},
+    ])
+    def test_a_repo_not_read_completely_is_absent(self, monkeypatch, repo):
+        listed, _ = self._bulk(
+            monkeypatch, ["partial", "whole"],
+            lambda names: {"data": {"r0": repo, "r1": _graphql_repo(_graphql_release())}},
+        )
+        assert set(listed) == {"whole"}
+
+    def test_a_repo_an_error_names_is_absent(self, monkeypatch, capsys):
+        # A nested error nulls one field and leaves the repo looking complete.
+        listed, _ = self._bulk(
+            monkeypatch, ["alice", "bob"],
+            lambda names: {
+                "data": {alias: _graphql_repo(_graphql_release()) for alias in names},
+                "errors": [{
+                    "type": "FORBIDDEN", "message": "no",
+                    "path": ["r0", "releases", "nodes", 0, "author"],
+                }],
+            },
+        )
+        assert set(listed) == {"bob"}
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("payload", [
+        {"data": {"r0": _graphql_repo(_graphql_release())},
+         "errors": [{"type": "RESOURCE_LIMITS_EXCEEDED", "message": "too much"}]},
+        # With a path too: the limit cut the query short, not just that repo.
+        {"data": {"r0": _graphql_repo(_graphql_release())},
+         "errors": [{"type": "RESOURCE_LIMITS_EXCEEDED", "message": "x", "path": ["r0"]}]},
+        {"data": {"r0": _graphql_repo(_graphql_release())},
+         "errors": [{"type": "NOT_FOUND", "message": "x", "path": [["r0"]]}]},
+        {"data": {"r0": _graphql_repo(_graphql_release())},
+         "errors": [{"type": "FORBIDDEN", "message": "x", "path": ["viewer"]}]},
+        {"data": None},
+        {"errors": ["odd"]},
+        {"errors": True},
+        ["not", "an", "object"],
+    ])
+    def test_an_unusable_response_warns_and_lists_nothing(self, monkeypatch, capsys, payload):
+        listed, _ = self._bulk(monkeypatch, ["alice"], lambda names: payload)
+        assert listed == {}
+        assert "bulk release listing failed for 1 repo(s)" in capsys.readouterr().err
+
+    def test_a_rejected_query_says_why(self, monkeypatch, capsys):
+        error = {"path": ["query", "r0"], "message": "Field 'x' doesn't exist"}
+        listed, _ = self._bulk(monkeypatch, ["alice"], lambda names: {"errors": [error]})
+        assert listed == {}
+        assert "Field 'x' doesn't exist" in capsys.readouterr().err
+
+    def test_one_failed_query_leaves_the_others(self, monkeypatch, capsys):
+        repos = [f"repo-{i}" for i in range(cs.BULK_REPOS_PER_QUERY + 1)]
+
+        def respond(names):
+            if len(names) == 1:
+                raise http_error(502)
+            return {"data": {alias: _graphql_repo(_graphql_release()) for alias in names}}
+
+        listed, _ = self._bulk(monkeypatch, repos, respond)
+        assert set(listed) == set(repos[:-1])
+        assert "HTTP 502" in capsys.readouterr().err
+
+    def test_repeated_failures_end_bulk_listing_for_the_run(self, monkeypatch, capsys):
+        # Each failure can cost minutes of retries, so an outage must not be
+        # paid once per query, in this assignment or a later one.
+        repos = [f"repo-{i}" for i in range(cs.BULK_REPOS_PER_QUERY * (cs.MAX_BULK_FAILURES + 2))]
+
+        def outage(names):
+            raise http_error(502)
+
+        listed, requests = self._bulk(monkeypatch, repos, outage)
+        assert listed == {}
+        assert len(requests) == cs.MAX_BULK_FAILURES
+        assert "no more bulk release listings this run" in capsys.readouterr().err
+        assert self._bulk(monkeypatch, ["next"], lambda names: pytest.fail("no query")) == ({}, [])
+
+    def test_a_refused_query_falls_back_but_a_secondary_limit_propagates(
+        self, monkeypatch, capsys
+    ):
+        # The REST listing judges a bad token itself. A secondary limit can
+        # cover REST too, so listing every repo one by one could deepen it.
+        def refuse(error):
+            def respond(names):
+                raise error
+            return respond
+
+        assert self._bulk(monkeypatch, ["alice"], refuse(http_error(403)))[0] == {}
+        assert "HTTP 403" in capsys.readouterr().err
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            self._bulk(monkeypatch, ["alice"], refuse(http_error(403, {"Retry-After": "5"})))
+        assert cs.classify(excinfo.value) is cs.THROTTLED
+
+    @pytest.mark.parametrize("api_url, expected", [
+        ("https://api.github.com", "https://api.github.com/graphql"),
+        ("https://api.acme.ghe.com/", "https://api.acme.ghe.com/graphql"),
+        ("https://ghes.example.edu/api/v3", "https://ghes.example.edu/api/graphql"),
+    ])
+    def test_graphql_url(self, api_url, expected):
+        assert cs._graphql_url(api_url) == expected
+
+
+class TestGraphqlThrottle:
+    """GitHub reports a throttled GraphQL query with status 200."""
+
+    OK = {"data": {"r0": _graphql_repo(_graphql_release())}}
+
+    def _bulk(self, monkeypatch, *responses):
+        """bulk_submit_releases through the real transport, answered in turn
+        with `(payload, headers)`. Returns (call, waits slept)."""
+        monkeypatch.setattr(cs, "_throttle_sleep_spent", 0.0)
+        monkeypatch.setattr(cs, "_throttle_sleep_until", 0.0)
+        monkeypatch.setattr(cs, "_throttle_local", threading.local())
+        pending, slept = list(responses), []
+
+        def fake_open(req, timeout=None):
+            payload, headers = pending.pop(0)
+            response = FakeResponse(json.dumps(payload).encode())
+            response.headers = headers
+            return response
+
+        monkeypatch.setattr(cs._OPENER, "open", fake_open)
+        monkeypatch.setattr(cs.time, "sleep", slept.append)
+        return (
+            lambda: cs.bulk_submit_releases("https://api.github.com", "cs50", ["alice"], "t"),
+            slept,
+        )
+
+    def test_a_spent_hourly_budget_ends_bulk_listing_for_the_run(self, monkeypatch, capsys):
+        # REST has its own hourly budget, so the run goes on there. Waiting for
+        # this one, or asking again, would be wasted.
+        error = {"type": "RATE_LIMITED", "message": "API rate limit already exceeded"}
+        call, slept = self._bulk(
+            monkeypatch, ({"errors": [error]}, {"X-RateLimit-Remaining": "0"})
+        )
+        assert call() == {}
+        assert call() == {}  # A second request would find no response left.
+        assert slept == []
+        err = capsys.readouterr().err
+        assert "X-RateLimit-Remaining: 0" in err
+        assert err.count("no more bulk release listings this run") == 1
+
+    def test_a_secondary_limit_that_persists_propagates(self, monkeypatch):
+        error = {"message": "You have exceeded a secondary rate limit."}
+        call, slept = self._bulk(
+            monkeypatch, *[({"errors": [error]}, {"Retry-After": "7"})] * 3
+        )
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            call()
+        assert cs.classify(excinfo.value) is cs.THROTTLED
+        assert slept == [7, 7]
+
+    def test_secondary_limit_is_waited_out_and_retried(self, monkeypatch):
+        error = {"message": "You have exceeded a secondary rate limit."}
+        call, slept = self._bulk(
+            monkeypatch, ({"errors": [error]}, {"Retry-After": "7"}), (self.OK, {})
+        )
+        assert set(call()) == {"alice"}
+        assert slept == [7]
+
+    def test_the_last_point_spent_on_a_good_answer_is_no_throttle(self, monkeypatch):
+        call, _ = self._bulk(monkeypatch, (self.OK, {"X-RateLimit-Remaining": "0"}))
+        assert set(call()) == {"alice"}
+
+    def test_a_repo_name_is_never_read_as_a_throttle(self, monkeypatch):
+        # A login is part of the repo name, and "abuse" is a throttle marker.
+        error = {
+            "type": "NOT_FOUND", "path": ["r0"],
+            "message": "Could not resolve to a Repository with the name 'cs50/hw1-abuse'.",
+        }
+        call, slept = self._bulk(monkeypatch, ({"data": {"r0": None}, "errors": [error]}, {}))
+        assert call() == {}
+        assert slept == []
+
+    def test_a_body_cut_short_is_retried_then_falls_back(self, monkeypatch, capsys):
+        class CutShort(FakeResponse):
+            def read(self, *args):
+                raise http.client.IncompleteRead(b"{", 100)
+
+        attempts: list[int] = []
+        call, slept = self._bulk(monkeypatch)
+        monkeypatch.setattr(
+            cs._OPENER, "open", lambda req, timeout=None: attempts.append(1) or CutShort()
+        )
+        assert call() == {}
+        assert (len(attempts), slept) == (3, [1, 2])
+        assert "HTTP 599" in capsys.readouterr().err
+
+    def test_a_malformed_body_falls_back(self, monkeypatch, capsys):
+        call, _ = self._bulk(monkeypatch, (None, {}))
+        monkeypatch.setattr(cs._OPENER, "open", lambda req, timeout=None: FakeResponse(b"<html>"))
+        assert call() == {}
+        assert "bulk release listing failed" in capsys.readouterr().err
+
+
+class TestWalkUsesTheBulkListing:
+    LOGINS = ["alice", "bob", "carol"]
+
+    def _second_run(self, monkeypatch, bulk):
+        """Collect LOGINS once over REST, then again with `bulk(repo)` as each
+        repo's bulk listing (None: absent). Returns (first rows, changes, second
+        rows, repos listed over REST, repos asked for in bulk); only the second
+        run is recorded."""
+        rest, asked = [], []
+
+        def rest_listing(api_url, org, repo, token):
+            rest.append(repo)
+            return [self._rest_release(repo)]
+
+        def bulk_listing(api_url, owner, repos, token):
+            asked.extend(repos)
+            return {repo: bulk(repo) for repo in repos if bulk(repo) is not None}
+
+        monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
+        monkeypatch.setattr(cs, "bulk_submit_releases", bulk_listing)
+        monkeypatch.setattr(cs, "download_result_asset", _owner_from_release)
+        first, *_ = _walk_hw1(monkeypatch, self.LOGINS, collected_at="2026-06-02T00:00:00Z")
+        # Nothing is stored yet, so nothing can be settled in bulk.
+        assert asked == []
+        scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
+        cs.apply_updates(scores, first)
+        rest.clear()
+        second, *_ = _walk_hw1(
+            monkeypatch, [*self.LOGINS, "dave"],
+            stored=cs.stored_entries(scores), collected_at="2026-06-03T00:00:00Z",
+        )
+        changes = cs.apply_updates(
+            scores, [row for row in second if row["owner"] != "dave"]
+        )
+        return first, changes, second, rest, asked
+
+    @staticmethod
+    def _rest_release(repo):
+        [release] = _release_for(repo.rsplit("-", 1)[1])
+        bot = {"login": cs.AUTOGRADE_RELEASE_AUTHOR}
+        release["author"] = bot
+        release["published_at"] = "2026-06-01T10:01:00Z"
+        release["assets"][0].update(
+            uploader=bot,
+            created_at="2026-06-01T10:01:00Z", updated_at="2026-06-01T10:01:00Z",
+        )
+        return release
+
+    @classmethod
+    def _bulk_release(cls, repo, **asset):
+        """The same release as the bulk listing gives it: no asset `url`."""
+        release = cls._rest_release(repo)
+        del release["assets"][0]["url"]
+        release["assets"][0].update(asset)
+        return release
+
+    def test_an_unchanged_repo_is_not_listed_over_rest(self, monkeypatch):
+        first, changes, second, rest, asked = self._second_run(
+            monkeypatch, lambda repo: [self._bulk_release(repo)]
+        )
+        # dave has nothing stored, so only dave is listed, and never in bulk.
+        assert rest == ["cs-principles-hw1-dave"]
+        assert asked == [f"cs-principles-hw1-{login}" for login in self.LOGINS]
+        assert changes == 0
+        assert [row["submissions"] for row in second[:3]] == [
+            row["submissions"] for row in first
+        ]
+
+    NEWEST, OLDER = "submit/2026-06-01T10-05-00Z", "submit/2026-06-01T10-03-00Z"
+    PUBLISHED = {NEWEST: "2026-06-01T10:06:00Z", OLDER: "2026-06-01T10:04:00Z"}
+
+    def _two_submissions(self, monkeypatch, listing, reorder=False):
+        """Collect alice's NEWEST and OLDER over REST, then again with
+        `listing({tag: release})` as the bulk listing. `reorder` swaps the
+        stored submissions in between. Returns (stored tags after the second
+        run, changes, repos listed over REST in it)."""
+        rest = []
+
+        def rest_listing(api_url, org, repo, token):
+            rest.append(repo)
+            return [
+                {**self._rest_release(repo), "tag_name": tag, "published_at": published}
+                for tag, published in self.PUBLISHED.items()
+            ]
+
+        def bulk_listing(api_url, owner, repos, token):
+            return {
+                repo: listing({
+                    tag: {**self._bulk_release(repo), "tag_name": tag, "published_at": published}
+                    for tag, published in self.PUBLISHED.items()
+                })
+                for repo in repos
+            }
+
+        monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
+        monkeypatch.setattr(cs, "bulk_submit_releases", bulk_listing)
+        monkeypatch.setattr(cs, "download_result_asset", _owner_from_release)
+        first, *_ = _walk_hw1(monkeypatch, ["alice"], collected_at="2026-06-02T00:00:00Z")
+        scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
+        cs.apply_updates(scores, first)
+        [entry] = scores["assignments"]["hw1"]["entries"]
+        if reorder:
+            entry["submissions"].reverse()
+        rest.clear()
+        second, *_ = _walk_hw1(
+            monkeypatch, ["alice"],
+            stored=cs.stored_entries(scores), collected_at="2026-06-03T00:00:00Z",
+        )
+        changes = cs.apply_updates(scores, second)
+        [entry] = scores["assignments"]["hw1"]["entries"]
+        return [r["submission"] for r in entry["submissions"]], changes, rest
+
+    def test_a_settled_repo_is_ordered_by_publication(self, monkeypatch):
+        # GraphQL promises no order. The newest must stay first: it is the
+        # current submission.
+        tags, changes, rest = self._two_submissions(
+            monkeypatch, lambda by_tag: [by_tag[self.OLDER], by_tag[self.NEWEST]]
+        )
+        assert (tags, changes, rest) == ([self.NEWEST, self.OLDER], 0, [])
+
+    @pytest.mark.parametrize("listing", [
+        pytest.param(lambda new, old: [old], id="newest missing"),
+        pytest.param(lambda new, old: [new], id="older missing"),
+        pytest.param(lambda new, old: [new, new, old], id="listed twice"),
+        pytest.param(lambda new, old: [{**new, "published_at": None}, old], id="no date"),
+        pytest.param(
+            lambda new, old: [{**new, "published_at": "2026-06-01T10:00:00Z"}, old],
+            id="published in another order",
+        ),
+    ])
+    def test_a_listing_unlike_the_stored_entry_is_left_to_rest(self, monkeypatch, listing):
+        # Losing or reordering a submission would change the current grade.
+        tags, changes, rest = self._two_submissions(
+            monkeypatch, lambda by_tag: listing(by_tag[self.NEWEST], by_tag[self.OLDER])
+        )
+        assert (tags, changes) == ([self.NEWEST, self.OLDER], 0)
+        assert rest == ["cs-principles-hw1-alice"]
+
+    def test_a_stored_order_edited_by_hand_is_restored_over_rest(self, monkeypatch):
+        tags, changes, rest = self._two_submissions(
+            monkeypatch, lambda by_tag: list(by_tag.values()), reorder=True
+        )
+        assert (tags, changes) == ([self.NEWEST, self.OLDER], 1)
+        assert rest == ["cs-principles-hw1-alice"]
+
+    def test_releases_published_at_the_same_time_are_left_to_rest(self, monkeypatch):
+        # Equal times leave the order open, so an edited one could pass for it.
+        monkeypatch.setattr(
+            type(self), "PUBLISHED", dict.fromkeys(self.PUBLISHED, "2026-06-01T10:06:00Z")
+        )
+        tags, changes, rest = self._two_submissions(
+            monkeypatch,
+            lambda by_tag: [by_tag[self.OLDER], by_tag[self.NEWEST]],
+            reorder=True,
+        )
+        assert (tags, changes) == ([self.NEWEST, self.OLDER], 1)
+        assert rest == ["cs-principles-hw1-alice"]
+
+    def test_a_stale_bulk_listing_never_hides_a_regrade_for_good(self, monkeypatch):
+        # The regrade is an hour older than the second run, whose bulk listing
+        # doesn't show it yet. That run rewrites the entry anyway (new roster
+        # data), and must not stamp it as read past the regrade.
+        regraded_at = "2026-06-02T23:00:00Z"
+        shown, rest = {"bulk": None, "rest": None}, []
+
+        def asset_times(release, at):
+            if at is not None:
+                release["assets"][0].update(created_at=at, updated_at=at)
+            return release
+
+        def rest_listing(api_url, org, repo, token):
+            rest.append(repo)
+            return [asset_times(self._rest_release(repo), shown["rest"])]
+
+        def download(api_url, release, token):
+            result = _owner_from_release(api_url, release, token)
+            return {**result, "score": 5} if shown["rest"] else result
+
+        monkeypatch.setattr(cs, "all_submit_releases", rest_listing)
+        monkeypatch.setattr(
+            cs, "bulk_submit_releases",
+            lambda api_url, owner, repos, token: {
+                repo: [asset_times(self._bulk_release(repo), shown["bulk"])] for repo in repos
+            },
+        )
+        monkeypatch.setattr(cs, "download_result_asset", download)
+        scores = {"schema": cs.SCORES_SCHEMA_V1, "assignments": {}}
+
+        def run(day, **kwargs):
+            rest.clear()
+            rows, *_ = _walk_hw1(
+                monkeypatch, ["alice"],
+                stored=cs.stored_entries(scores),
+                collected_at=f"2026-06-{day:02d}T00:00:00Z", **kwargs,
+            )
+            changes = cs.apply_updates(scores, rows)
+            [entry] = scores["assignments"]["hw1"]["entries"]
+            return changes, entry["submissions"][0]["score"], list(rest)
+
+        repo, roster = "cs-principles-hw1-alice", {"alice": {"section": "B"}}
+        assert run(2) == (1, 10, [repo])
+        shown["rest"] = regraded_at
+        assert run(3, roster_meta=roster) == (1, 10, [])
+        shown["bulk"] = regraded_at
+        assert run(4, roster_meta=roster) == (1, 5, [repo])
+
+    def test_only_entries_that_fit_one_page_are_asked_for_in_bulk(self, monkeypatch):
+        asked = []
+        monkeypatch.setattr(cs, "bulk_submit_releases", lambda a, o, repos, t: asked.extend(repos) or {})
+        monkeypatch.setattr(cs, "all_submit_releases", lambda *a: [])
+        stub_no_detections(monkeypatch)
+        as_of = cs.parse_rfc3339("2026-06-02T00:00:00Z")
+        most = cs.BULK_RELEASES_PER_REPO
+        _walk_hw1(monkeypatch, self.LOGINS, stored={
+            ("hw1", login): cs.StoredEntry(
+                as_of, {f"submit/{i}": {} for i in range(count)}, "2026-06-02T00:00:00Z"
+            )
+            for login, count in zip(self.LOGINS, (0, most, most + 1))
+        })
+        assert asked == ["cs-principles-hw1-bob"]
+
+    @pytest.mark.parametrize("bobs", [
+        pytest.param(lambda cls, repo: None, id="absent"),
+        pytest.param(lambda cls, repo: [], id="empty"),
+        pytest.param(
+            lambda cls, repo: [
+                {**cls._bulk_release(repo), "tag_name": "submit/2026-06-02T12-00-00Z"},
+                cls._bulk_release(repo),
+            ],
+            id="new release",
+        ),
+        pytest.param(
+            lambda cls, repo: [cls._bulk_release(repo, updated_at="2026-06-02T09:00:00Z")],
+            id="regraded",
+        ),
+        pytest.param(
+            lambda cls, repo: [{**cls._bulk_release(repo), "author": None}],
+            id="author withheld",
+        ),
+        pytest.param(
+            lambda cls, repo: [cls._bulk_release(repo, uploader=None)],
+            id="uploader withheld",
+        ),
+    ])
+    def test_anything_else_is_listed_over_rest(self, monkeypatch, bobs):
+        _, changes, second, rest, _ = self._second_run(
+            monkeypatch,
+            lambda repo: bobs(type(self), repo)
+            if repo.endswith("-bob")
+            else [self._bulk_release(repo)],
+        )
+        assert sorted(rest) == ["cs-principles-hw1-bob", "cs-principles-hw1-dave"]
+        # REST has the last word: nothing changed there, and no warning is
+        # stored for a login only the bulk listing withheld.
+        assert changes == 0
+        assert not any(
+            "provenance_warning" in record for row in second for record in row["submissions"]
+        )
+
+    def test_a_throttled_bulk_listing_aborts_the_walk(self, monkeypatch):
+        def throttled(*args):
+            raise http_error(403, {"Retry-After": "60"})
+
+        monkeypatch.setattr(cs, "bulk_submit_releases", throttled)
+        monkeypatch.setattr(
+            cs, "all_submit_releases", lambda *a: pytest.fail("must not list over REST")
+        )
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            _walk_hw1(monkeypatch, ["alice"])
+        assert cs.classify(excinfo.value) is cs.THROTTLED
+
+
 class TestStoredSubmissions:
     RELEASE = {
         "tag_name": "submit/2026-06-01T14-32-05Z",
@@ -4332,6 +4893,7 @@ class TestStoredSubmissions:
         return cs.StoredEntry(
             cs.parse_rfc3339(as_of) - cs.STORED_SUBMISSION_SKEW,
             {record["submission"]: record},
+            as_of,
         )
 
     def _reuse(self, stored, release=None, **overrides):
@@ -4386,6 +4948,7 @@ class TestStoredSubmissions:
         entry = stored[("hello", "alice")]
         assert entry.by_tag == {"submit/x": {"submission": "submit/x", "score": 1}}
         assert entry.as_of == cs.parse_rfc3339("2026-06-02T00:00:00Z") - cs.STORED_SUBMISSION_SKEW
+        assert entry.collected_at == "2026-06-02T00:00:00Z"
 
     def _history(self, monkeypatch, stored, due=None):
         return cs.collect_release_history(

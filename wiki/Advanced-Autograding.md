@@ -252,10 +252,15 @@ members; a `team` bucket's entries also carry the credited group team's
 whenever a collection run walks that assignment (even if nothing changed), so
 per-assignment freshness is knowable; the web app's "Submission data
 collected" strip reads it. Each entry carries its own `collected_at` too,
-the instant the run that last wrote it started reading: a later run credits
-a release whose `result.json` asset predates that instant from the entry
-instead of downloading it again (a regrade re-publishes the asset with newer
-timestamps, so it is re-read). A bucket for an assignment that skips grading (no
+the instant at which the run that last wrote it from a separate release listing
+started reading: a later run credits a release whose `result.json` asset
+predates that instant from the entry instead of downloading it again (a regrade
+re-publishes the asset with newer timestamps, so it is re-read). When that
+covers all of a repository's releases, the run usually doesn't list them
+separately either: it reads many repositories per request over GraphQL. It
+still lists a repository separately when that answer doesn't match the stored
+entry exactly, or when the repository has more than 10 releases or a release
+has more than 10 assets. A bucket for an assignment that skips grading (no
 built-in autograder or empty repositories) keeps `entries` empty and lists who
 submitted in a `detected` array (presence and count only, never a score).
 

@@ -1,7 +1,7 @@
 # GitHub Integration
 
 Every place Classroom 50 touches GitHub: what you do manually, what the CLI
-handles, and the REST API calls the tooling makes.
+handles, and the API calls the tooling makes.
 
 ## Manual steps
 
@@ -322,7 +322,7 @@ browser itself must reach these hosts.
 | `classroom50.org`, `preview.classroom50.org` | Web app | Loading the app. |
 | `classroom50.fifty-foundation.workers.dev` | Web app | The GitHub proxy (OAuth sign-in and repository downloads). See [The GitHub proxy](#the-github-proxy) below. |
 | `github.com` | Web app, CLI | OAuth sign-in and CLI authentication. |
-| `api.github.com` | Web app, CLI, Actions | All GitHub REST API calls (classrooms, rosters, assignments, grading). |
+| `api.github.com` | Web app, CLI, Actions | All GitHub API calls (classrooms, rosters, assignments, grading). |
 | `*.github.io` | Web app, Actions | The organization's Pages site (`YOUR-ORGANIZATION.github.io/classroom50/…`): the assignment manifest, autograders, and the runner. If the organization's Pages site uses a custom domain, allow that domain too. See [Using a custom Pages domain](Web-Teacher-Guide#using-a-custom-pages-domain). |
 | `codeload.github.com` | Web app | Repository archive (zip) downloads, reached through the proxy. |
 | `www.githubstatus.com` | Web app | GitHub status check for the outage banner (best-effort). |
@@ -487,7 +487,7 @@ Confirm your obligations with your institution's privacy office.
 
 ---
 
-## REST API reference
+## API reference
 
 The CLIs call GitHub through [`go-gh`](https://github.com/cli/go-gh); the
 workflow scripts (`collect_scores.py`, `regrade_repos.py`, `probe_token.py`) use
@@ -550,6 +550,7 @@ every call.
 | GET | `/orgs/{org}/teams/{slug}/members` | List the classroom and staff teams (team-driven enrollment) and a group assignment's group teams. | **Members: Read** |
 | GET | `/orgs/{org}/repos` | List the organization's repositories once, to find accepted repositories and pushes without a release. | **Metadata: Read** |
 | GET | `/repos/{owner}/{repo}/releases` + `/releases/assets/{id}` | Collect submissions and `result.json`. | **Contents: Read** |
+| POST | `/graphql` (query only) | Read the releases of already-collected repositories in bulk, so the ones with nothing new need no listing of their own. A repository it can't settle is listed as above. | **Contents: Read** |
 | GET | `/repos/{owner}/{repo}/collaborators` | Fan a legacy group score to teammates. | **Metadata: Read** |
 | GET / PUT | `/orgs/{org}/teams/{slug}/repos/{owner}/{repo}` | Grant staff teams write on student repositories and read on templates. | **Administration: Read and write** |
 | GET | `/orgs/{org}/teams/{slug}/repos` | List a staff team's repositories once per run: skips already-granted repositories, and shows whether the team has access to `classroom50` (a team without it was not created by Classroom 50 and is granted nothing). | **Metadata: Read** |
