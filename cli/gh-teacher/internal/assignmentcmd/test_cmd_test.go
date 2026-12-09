@@ -78,6 +78,18 @@ func newTestCmdServer(t *testing.T, assignmentsBody string, autograderExists boo
 	mux.HandleFunc("/repos/cs50/hello-template", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"is_template": true, "size": 1, "default_branch": "main"})
 	})
+	mux.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		fix.mu.Lock()
+		attempts := fix.patchAttempts
+		fix.mu.Unlock()
+		parentSHA := "parent-sha"
+		if len(rebasedAssignmentsBody) == 1 && attempts > 0 {
+			parentSHA = "parent-sha-2"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": map[string]string{"sha": parentSHA},
+		})
+	})
 	mux.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			fix.mu.Lock()
@@ -92,18 +104,7 @@ func newTestCmdServer(t *testing.T, assignmentsBody string, autograderExists boo
 				return
 			}
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		fix.mu.Lock()
-		attempts := fix.patchAttempts
-		fix.mu.Unlock()
-		parentSHA := "parent-sha"
-		if len(rebasedAssignmentsBody) == 1 && attempts > 0 {
-			parentSHA = "parent-sha-2"
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"object": map[string]string{"sha": parentSHA},
-		})
 	})
 	mux.HandleFunc("/repos/o/classroom50/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -310,7 +311,7 @@ func TestRunAssignmentTestAdd_RequiresMaterializeScript(t *testing.T) {
 	mux.HandleFunc("/repos/o/classroom50", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"default_branch": "main"})
 	})
-	mux.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	mux.HandleFunc("/repos/o/classroom50/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
@@ -606,7 +607,7 @@ func archivedClassroomAddServer(t *testing.T, fix *testCmdFixture) *httptest.Ser
 	mux.HandleFunc("/repos/o/classroom50", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"default_branch": "main"})
 	})
-	mux.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	mux.HandleFunc("/repos/o/classroom50/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
@@ -662,12 +663,13 @@ func TestRunAssignmentAdd_WarnsOnNonMainTemplateBranch(t *testing.T) {
 	mux.HandleFunc("/repos/cs50/hello-template", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"is_template": true, "size": 1, "default_branch": "master"})
 	})
+	mux.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+	})
 	mux.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	mux.HandleFunc("/repos/o/classroom50/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "parent-tree"}})
@@ -1330,12 +1332,13 @@ func newPrivateTemplateServer(t *testing.T, templateOwner string, templatePrivat
 		})
 	})
 	// commitTree write endpoints.
+	mux.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+	})
 	mux.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	mux.HandleFunc("/repos/o/classroom50/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "parent-tree"}})
@@ -1472,12 +1475,13 @@ func TestRunAssignmentAdd_InOrgPrivateNoTeamErrors(t *testing.T) {
 	fresh.HandleFunc("/repos/o/hello-template", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"is_template": true, "size": 1, "default_branch": "main", "private": true})
 	})
+	fresh.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+	})
 	fresh.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	fresh.HandleFunc("/repos/o/classroom50/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "parent-tree"}})

@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/foundation50/classroom50-cli-shared/contract"
 )
 
 // stale marks an error whose likely cause is a binary older than the config it
@@ -116,6 +118,7 @@ func latestTag(ctx context.Context, opts Options) (string, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", path.Base(opts.Repo)+"/"+opts.Current)
+	req.Header.Set("X-GitHub-Api-Version", contract.GitHubAPIVersion)
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {

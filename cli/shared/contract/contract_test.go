@@ -167,6 +167,11 @@ func TestContractLiterals(t *testing.T) {
 		// baseline, so a drift silently breaks base-SHA resolution across
 		// tools. Update every copy in lockstep on change.
 		{"MetadataPath", MetadataPath, ".classroom50.yaml"},
+		// GitHubAPIVersion is mirrored, with NO compile-time link, in the web
+		// GUI (web/src/github-core/client.ts GITHUB_API_VERSION) and the
+		// skeleton scripts. GitHub answers a version it does not support with
+		// HTTP 400, so a typo here fails every request both CLIs make.
+		{"GitHubAPIVersion", GitHubAPIVersion, "2026-03-10"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {

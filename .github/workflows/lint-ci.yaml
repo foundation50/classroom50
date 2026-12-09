@@ -53,15 +53,16 @@ jobs:
         # we put the pinned one first.
         run: |
           set -euo pipefail
-          SHELLCHECK_VERSION="v0.11.0"
+          SHELLCHECK_VERSION="v0.12.0"
           ACTIONLINT_VERSION="1.7.12"
           tools="$RUNNER_TEMP/lint-tools"
           mkdir -p "$tools"
           # Pinned shellcheck: official static release tarball.
           curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
             | tar -xJ -C "$tools" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
-          # actionlint: official download script, pinned.
-          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) "$ACTIONLINT_VERSION" "$tools"
+          # actionlint: official download script, fetched at the pinned tag
+          # so the installer can't change underneath the pinned binary.
+          bash <(curl -fsSL "https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash") "$ACTIONLINT_VERSION" "$tools"
           echo "$tools" >> "$GITHUB_PATH"
 
       - name: Versions
@@ -99,12 +100,12 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Install ruff
         # Pinned for reproducibility; bump deliberately (matches the
         # golangci-lint version-pinning discipline in the Go CI jobs).
-        run: python -m pip install --quiet ruff==0.17.4
+        run: python -m pip install --quiet ruff==0.17.6
 
       - name: ruff check (shipped Python)
         # Pin the rule set to ruff's historical default (pyflakes F +

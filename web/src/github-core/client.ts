@@ -18,6 +18,12 @@ const log = logger.scope(LOG_SCOPE_GITHUB_CLIENT)
 // calls.
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15000
 
+// The REST API version every direct api.github.com call pins, including the
+// bare /user fetches in auth/ that bypass this client: GitHub serves a request
+// without the header at 2022-11-28, so a call that omits it silently runs on
+// another version. Archive downloads go through the proxy, which sets its own.
+export const GITHUB_API_VERSION = "2026-03-10"
+
 export type GitHubClient = {
   request: <T = unknown>(
     path: string,
@@ -91,7 +97,7 @@ export function createGitHubClient(args: {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${args.token}`,
       Accept: options.accept ?? "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2026-03-10",
+      "X-GitHub-Api-Version": GITHUB_API_VERSION,
       ...options.headers,
     }
 

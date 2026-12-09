@@ -812,11 +812,11 @@ func TestAcceptIntoRepo_SelfHealFork(t *testing.T) {
 		mux.HandleFunc("/repos/"+org+"/"+repoName+"/branches/main", func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"sha": "stable"}})
 		})
+		mux.HandleFunc("/repos/"+org+"/"+repoName+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
+		})
 		mux.HandleFunc("/repos/"+org+"/"+repoName+"/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
-			case http.MethodPatch:
+			if r.Method == http.MethodPatch {
 				refPatched = true
 				w.WriteHeader(http.StatusOK)
 			}
@@ -901,6 +901,7 @@ func TestAcceptIntoRepo_SelfHealFork(t *testing.T) {
 			"/repos/" + org + "/" + repoName + "/git/trees",
 			"/repos/" + org + "/" + repoName + "/git/blobs",
 			"/repos/" + org + "/" + repoName + "/git/commits",
+			"/repos/" + org + "/" + repoName + "/git/ref/heads/main",
 			"/repos/" + org + "/" + repoName + "/git/refs/heads/main",
 			"/repos/" + org + "/" + repoName + "/branches/main",
 		} {
@@ -1251,11 +1252,11 @@ func TestAcceptIntoRepo_SelfHealFork(t *testing.T) {
 				mux.HandleFunc("/repos/"+org+"/"+repoName+"/branches/main", func(w http.ResponseWriter, _ *http.Request) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"sha": "stable"}})
 				})
+				mux.HandleFunc("/repos/"+org+"/"+repoName+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
+				})
 				mux.HandleFunc("/repos/"+org+"/"+repoName+"/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
-					switch r.Method {
-					case http.MethodGet:
-						_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
-					case http.MethodPatch:
+					if r.Method == http.MethodPatch {
 						refPatched = true
 						w.WriteHeader(http.StatusOK)
 					}

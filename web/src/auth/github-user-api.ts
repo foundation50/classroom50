@@ -1,5 +1,8 @@
 import type { GitHubUser } from "@/github-core/types"
-import { DEFAULT_REQUEST_TIMEOUT_MS } from "@/github-core/client"
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  GITHUB_API_VERSION,
+} from "@/github-core/client"
 import { logger } from "@/lib/logger"
 import { LOG_SCOPE_AUTH } from "@/lib/logScopes"
 
@@ -22,6 +25,7 @@ export async function fetchGithubUser(token: string): Promise<GitHubUser> {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": GITHUB_API_VERSION,
     },
     // Bare fetch has no built-in timeout: without this a hung/half-open
     // connection (e.g., on reconnect) never settles, pinning the session-
@@ -51,6 +55,7 @@ export async function fetchGithubUserWithScopes(
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": GITHUB_API_VERSION,
     },
     signal: AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS),
   })

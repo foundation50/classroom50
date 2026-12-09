@@ -996,10 +996,13 @@ jobs:
 
       - name: Set up Java
         if: needs.setup.outputs.java != '' && needs.setup.outputs.no-autograder != 'true' && runner.environment != 'self-hosted'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ needs.setup.outputs.java }}
+          # v6 made the problem matcher opt-in (v5 always registered it).
+          # Opt in so javac errors keep showing as run annotations.
+          problem-matcher: true
 
       - name: Set up Go
         if: needs.setup.outputs.go != '' && needs.setup.outputs.no-autograder != 'true' && runner.environment != 'self-hosted'
@@ -1064,7 +1067,7 @@ jobs:
           # --add so repeated runs on a persistent-HOME (self-hosted)
           # runner don't accumulate duplicate lines in ~/.gitconfig.
           SAFE_DIR="${GITHUB_WORKSPACE:-$PWD}"
-          git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$SAFE_DIR" \
+          grep -qxF "$SAFE_DIR" < <(git config --global --get-all safe.directory 2>/dev/null) \
             || git config --global --add safe.directory "$SAFE_DIR" || true
           RUNNER_SCRIPT="${RUNNER_TEMP:-/tmp}/classroom50-runner.py"
           curl -fsSL --max-time 30 --retry 3 --retry-delay 2 --retry-all-errors \

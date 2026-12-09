@@ -128,10 +128,33 @@ const RequestTimeout = 60 * time.Second
 const RequestCeiling = 10 * time.Minute
 
 // NewRESTClient is the single constructor for go-gh REST clients in both CLIs;
-// every request runs through deadlineTransport. A non-zero opts.Timeout becomes
-// that client's fallback rather than reaching http.Client.Timeout.
+// every request runs through deadlineTransport and carries
+// contract.GitHubAPIVersion unless opts.Headers names another version. A
+// non-zero opts.Timeout becomes that client's fallback rather than reaching
+// http.Client.Timeout.
 func NewRESTClient(opts api.ClientOptions) (*api.RESTClient, error) {
-	return api.NewRESTClient(withDeadlineTransport(opts))
+	return api.NewRESTClient(withAPIVersion(withDeadlineTransport(opts)))
+}
+
+// apiVersionHeader must keep go-gh's exact spelling: go-gh adds its own older
+// default unless this very map key is present, and with both in the map the
+// version sent varies from request to request.
+const apiVersionHeader = "X-GitHub-Api-Version"
+
+// withAPIVersion pins contract.GitHubAPIVersion unless the caller chose a
+// version. The map is rebuilt for every client because go-gh writes its
+// defaults and the client's Authorization value into the one it is given, so a
+// shared map would hand one client's token to the next.
+func withAPIVersion(opts api.ClientOptions) api.ClientOptions {
+	headers := map[string]string{apiVersionHeader: contract.GitHubAPIVersion}
+	for k, v := range opts.Headers {
+		if strings.EqualFold(k, apiVersionHeader) {
+			k = apiVersionHeader
+		}
+		headers[k] = v
+	}
+	opts.Headers = headers
+	return opts
 }
 
 func withDeadlineTransport(opts api.ClientOptions) api.ClientOptions {

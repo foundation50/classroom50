@@ -11,7 +11,7 @@ runs:
     - id: node
       uses: actions/setup-node@v7
       with:
-        node-version: 24
+        node-version: 26
         # npm's own download cache — complements the node_modules cache below
         # (a node_modules miss still gets warm tarballs to install from).
         cache: npm

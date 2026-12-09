@@ -19,7 +19,7 @@ import re
 
 import pytest
 
-from conftest import _load_module, _SCRIPTS_DIR
+from conftest import FakeResponse, _load_module, _SCRIPTS_DIR
 from conftest import collect_scores as cs
 from conftest import materialize_tests as mt
 from conftest import probe_token as pt
@@ -43,6 +43,8 @@ _DOWNLOAD_GO = (
     _REPO_ROOT / "cli" / "gh-teacher" / "internal" / "download" / "download.go"
 )
 _FIXTURES = _REPO_ROOT / "cli" / "shared" / "testdata"
+_WEB_CLIENT_TS = _REPO_ROOT / "web" / "src" / "github-core" / "client.ts"
+_E2E_HARNESS_GO = _REPO_ROOT / "test" / "e2e" / "harness_test.go"
 
 
 def _go_staff_roles() -> list[str]:
@@ -97,6 +99,64 @@ class TestAutogradeReleaseAuthor:
         )
         assert web, "web AUTOGRADE_RELEASE_AUTHOR not found in releaseRunReads.ts"
         assert cs.AUTOGRADE_RELEASE_AUTHOR == go.group(1) == web.group(1)
+
+
+def _sent_header(req, name: str) -> str | None:
+    # urllib stores header names capitalize()d ("X-github-api-version"), so
+    # get_header() with GitHub's spelling returns None.
+    return {k.lower(): v for k, v in req.header_items()}.get(name.lower())
+
+
+class TestGitHubAPIVersion:
+    def test_every_surface_pins_the_same_version(self):
+        # Each surface spells the version by hand with no compile-time link, so
+        # nothing but this test stops one copy from moving to a new REST API
+        # version alone.
+        go = re.search(r'\bGitHubAPIVersion\s*=\s*"([^"]+)"', _CONTRACT_GO.read_text())
+        assert go, "contract.GitHubAPIVersion not found in contract.go"
+        web = re.search(
+            r'export const GITHUB_API_VERSION\s*=\s*"([^"]+)"', _WEB_CLIENT_TS.read_text()
+        )
+        assert web, "web GITHUB_API_VERSION not found in client.ts"
+        e2e = re.search(r'\bconst apiVersion\s*=\s*"([^"]+)"', _E2E_HARNESS_GO.read_text())
+        assert e2e, "apiVersion constant not found in test/e2e/harness_test.go"
+        versions = {
+            "contract.go": go.group(1),
+            "web client.ts": web.group(1),
+            "collect_scores.py": cs.GITHUB_API_VERSION,
+            "regrade_repos.py": rr.GITHUB_API_VERSION,
+            "probe_token.py": pt.GITHUB_API_VERSION,
+            "e2e harness_test.go": e2e.group(1),
+        }
+        assert len(set(versions.values())) == 1, f"REST API version drifted: {versions}"
+
+    def test_collect_transport_sends_it(self, monkeypatch):
+        sent = []
+        monkeypatch.setattr(
+            cs._OPENER, "open", lambda req, timeout=None: sent.append(req) or FakeResponse()
+        )
+        url, accept = "https://api.github.com/x", "application/vnd.github+json"
+        cs._http_get_with_headers(url, "tok", accept=accept)
+        cs._http_send("PUT", url, "tok", accept=accept, body=b"{}")
+        assert [_sent_header(r, "X-GitHub-Api-Version") for r in sent] == [cs.GITHUB_API_VERSION] * 2
+
+    def test_regrade_transport_sends_it(self, monkeypatch):
+        sent = []
+        monkeypatch.setattr(
+            rr._OPENER, "open", lambda req, timeout=None: sent.append(req) or FakeResponse()
+        )
+        rr._http_send(
+            "POST", "https://api.github.com/x", "tok", accept="application/vnd.github+json", body=b"{}"
+        )
+        assert [_sent_header(r, "X-GitHub-Api-Version") for r in sent] == [rr.GITHUB_API_VERSION]
+
+    def test_probe_transport_sends_it(self, monkeypatch):
+        sent = []
+        monkeypatch.setattr(
+            pt.urllib.request, "urlopen", lambda req, timeout=None: sent.append(req) or FakeResponse()
+        )
+        pt.http_get("https://api.github.com/x", "tok")
+        assert [_sent_header(r, "X-GitHub-Api-Version") for r in sent] == [pt.GITHUB_API_VERSION]
 
 
 class TestResultSniff:

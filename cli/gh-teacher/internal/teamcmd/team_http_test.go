@@ -114,7 +114,7 @@ func (s *teamCmdServer) handler(t *testing.T) http.Handler {
 				{"login": "alice", "id": 1}, {"login": "bob", "id": 2},
 			})
 		// CommitTree (optimistic tree commit) plumbing:
-		case path == repoBase+"/git/refs/heads/main" && r.Method == http.MethodGet:
+		case path == repoBase+"/git/ref/heads/main" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"object":{"sha":"parent"}}`))
 		case path == repoBase+"/git/commits/parent" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"tree":{"sha":"parent-tree"}}`))

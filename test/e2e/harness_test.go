@@ -29,6 +29,10 @@ import (
 
 const apiBase = "https://api.github.com"
 
+// apiVersion pins the REST API version on every harness request. This module is
+// stdlib-only, so it keeps its own copy of the CLIs' contract.GitHubAPIVersion.
+const apiVersion = "2026-03-10"
+
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // ---- low-level REST (no *testing.T, usable from TestMain) ----
@@ -53,7 +57,7 @@ func apiReq(method, token, path string, body []byte) (int, []byte, error) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		req.Header.Set("X-GitHub-Api-Version", apiVersion)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -166,6 +170,8 @@ func orgRole(token, org, login string) (string, error) {
 func tokenScopes(token string) ([]string, error) {
 	req, _ := http.NewRequest(http.MethodGet, apiBase+"/", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -213,7 +219,6 @@ func buildBinaries() error {
 		out := filepath.Join(dir, name)
 		cmd := exec.Command("go", "build", "-o", out, ".")
 		cmd.Dir = pkg
-		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=go1.26.4")
 		if b, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s: %v\n%s", name, err, b)
 		}
@@ -446,7 +451,8 @@ func dispatchWorkflow(t *testing.T, repo, workflowFile, ref string, inputs map[s
 	body, _ := json.Marshal(map[string]any{"ref": ref, "inputs": inputs})
 	st, b, err := apiReq(http.MethodPost, cfg.TeacherPAT,
 		"/repos/"+cfg.Org+"/"+repo+"/actions/workflows/"+workflowFile+"/dispatches", body)
-	if err != nil || st != 204 {
+	// REST 2026-03-10 answers 200 with the run details; 2022-11-28 answered 204.
+	if err != nil || (st != 200 && st != 204) {
 		t.Fatalf("dispatch %s: status %d err %v: %s", workflowFile, st, err, b)
 	}
 }

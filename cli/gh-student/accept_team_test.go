@@ -259,11 +259,11 @@ func TestAcceptIntoRepo_TeamMode(t *testing.T) {
 		mux.HandleFunc("/repos/"+teamTestOrg+"/"+repoName+"/branches/main", func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"sha": "stable"}})
 		})
+		mux.HandleFunc("/repos/"+teamTestOrg+"/"+repoName+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
+		})
 		mux.HandleFunc("/repos/"+teamTestOrg+"/"+repoName+"/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
-			case http.MethodPatch:
+			if r.Method == http.MethodPatch {
 				refPatched = true
 				w.WriteHeader(http.StatusOK)
 			}

@@ -60,7 +60,7 @@ body:
         `gh extension list`. For the web app, your browser and version.
       placeholder: |
         OS: macOS 15.5
-        gh --version: 2.62.0
+        gh --version: 2.106.1
         gh-teacher: v1.0.0
         Browser: Firefox 128
     validations:

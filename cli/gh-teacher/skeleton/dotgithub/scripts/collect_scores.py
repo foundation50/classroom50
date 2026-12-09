@@ -40,7 +40,7 @@ Environment (set by `collect-scores.yaml`):
                              PUT teams/.../repos/...).
   CLASSROOM_FILTER:          optional single-classroom limit.
   GITHUB_REPOSITORY_OWNER:   org name (auto-set by Actions).
-  GITHUB_API_URL:            API URL on GHES runners.
+  GITHUB_API_URL:            API base URL (auto-set by Actions).
   GH_API_URL:                explicit override (test servers).
 
 Exit codes:
@@ -169,6 +169,10 @@ MAX_LISTING_PAGES = 500
 # Bounded read for the error-body snippet: only 300 characters are kept, and a
 # body can come from a proxy or the asset redirect rather than GitHub.
 BODY_SNIPPET_READ_BYTES = 4096
+
+# REST API version every request pins. Mirrors contract.GitHubAPIVersion (Go)
+# and GITHUB_API_VERSION (web); pinned by test_contract_parity.py.
+GITHUB_API_VERSION = "2026-03-10"
 
 # The vocabulary every HTTP error handler branches on. Plain strings, not an
 # Enum, so the hand-mirrored copy in regrade_repos.py stays literal-for-literal.
@@ -4158,7 +4162,7 @@ def _http_request(
         "Accept": accept,
         "Authorization": f"Bearer {token}",
         "User-Agent": "classroom50-collect-scores",
-        "X-GitHub-Api-Version": "2022-11-28",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
     }
     if body is not None:
         headers["Content-Type"] = "application/json"

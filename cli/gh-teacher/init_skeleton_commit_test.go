@@ -46,10 +46,11 @@ func TestCommitSkeleton_RetriesTransientTreeWrite(t *testing.T) {
 	mux.HandleFunc("/repos/o/r/git/blobs", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob-sha"})
 	})
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
 		case http.MethodPatch:
 			mu.Lock()
 			patched = true
@@ -200,15 +201,16 @@ func registerRefreshCommitEndpoints(t *testing.T, mux *http.ServeMux) (treePaths
 		paths   []string
 		flipped bool
 	)
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			lock.Lock()
 			flipped = true
 			lock.Unlock()
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	mux.HandleFunc("/repos/o/r/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "parent-tree"}})
@@ -383,7 +385,7 @@ func TestCommitSkeleton_RefreshDeclined(t *testing.T) {
 		t.Errorf("unexpected git-data call %s %s after a declined refresh", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	}
-	for _, p := range []string{"/repos/o/r/git/blobs", "/repos/o/r/git/trees", "/repos/o/r/git/commits", "/repos/o/r/git/refs/heads/main"} {
+	for _, p := range []string{"/repos/o/r/git/blobs", "/repos/o/r/git/trees", "/repos/o/r/git/commits", "/repos/o/r/git/ref/heads/main", "/repos/o/r/git/refs/heads/main"} {
 		mux.HandleFunc(p, flagWrite)
 	}
 
@@ -424,7 +426,7 @@ func TestCommitSkeleton_MissingWorkflowScopeFailsFast(t *testing.T) {
 	mux.HandleFunc("/repos/o/r/git/blobs", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob-sha"})
 	})
-	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
 	})
 	mux.HandleFunc("/repos/o/r/git/commits/", func(w http.ResponseWriter, r *http.Request) {
@@ -481,10 +483,11 @@ func TestCommitSkeleton_NotFoundWithWorkflowScopeStillRetries(t *testing.T) {
 	mux.HandleFunc("/repos/o/r/git/blobs", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob-sha"})
 	})
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
 		case http.MethodPatch:
 			mu.Lock()
 			patched = true
@@ -556,10 +559,11 @@ func TestCommitSkeleton_NotFoundWithoutScopeHeaderStillRetries(t *testing.T) {
 	mux.HandleFunc("/repos/o/r/git/blobs", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob-sha"})
 	})
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "c0"}})
 		case http.MethodPatch:
 			mu.Lock()
 			patched = true

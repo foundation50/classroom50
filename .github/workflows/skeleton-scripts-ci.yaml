@@ -42,8 +42,10 @@ on:
       - 'cli/gh-teacher/internal/servicetoken/**'
       - 'cli/gh-teacher/internal/assignmentcmd/test_cmd.go'
       - 'web/src/types/classroom.ts'
+      - 'web/src/github-core/client.ts'
       - 'web/src/github-core/queries/releaseRunReads.ts'
       - 'web/src/pages/OrgSettingsPage.tsx'
+      - 'test/e2e/harness_test.go'
       - '.github/workflows/skeleton-scripts-ci.yaml'
   pull_request:
     paths:
@@ -63,8 +65,10 @@ on:
       - 'cli/gh-teacher/internal/servicetoken/**'
       - 'cli/gh-teacher/internal/assignmentcmd/test_cmd.go'
       - 'web/src/types/classroom.ts'
+      - 'web/src/github-core/client.ts'
       - 'web/src/github-core/queries/releaseRunReads.ts'
       - 'web/src/pages/OrgSettingsPage.tsx'
+      - 'test/e2e/harness_test.go'
       - '.github/workflows/skeleton-scripts-ci.yaml'
 
 permissions:

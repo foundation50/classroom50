@@ -35,15 +35,16 @@ func TestCommitTree_RetriesOnNonFastForward(t *testing.T) {
 	// refAndTree: GET the ref → parent commit SHA; GET the commit
 	// → tree SHA. The patch-attempt counter advances the parent the
 	// server returns, simulating a concurrent writer.
-	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		attempt := patchAttempts
 		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": map[string]string{"sha": parents[attempt]},
+		})
+	})
+	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"object": map[string]string{"sha": parents[attempt]},
-			})
 		case http.MethodPatch:
 			mu.Lock()
 			patchAttempts++
@@ -152,7 +153,7 @@ func TestCommitTree_PropagatesBuildErrorWithoutRetry(t *testing.T) {
 		blobUploads int
 	)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		refReads++
 		mu.Unlock()
@@ -213,17 +214,18 @@ func TestCommitTree_NoOpOnEmptyMap(t *testing.T) {
 		patchCalls  int
 	)
 	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": map[string]string{"sha": "parent-sha"},
+		})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			mu.Lock()
 			patchCalls++
 			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"object": map[string]string{"sha": "parent-sha"},
-		})
 	})
 	mux.HandleFunc("/repos/o/r/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -279,17 +281,18 @@ func TestCommitTree_NoOpWhenTreeMatchesParent(t *testing.T) {
 		patchCalls  int
 	)
 	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": map[string]string{"sha": "parent-sha"},
+		})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			mu.Lock()
 			patchCalls++
 			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
-			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"object": map[string]string{"sha": "parent-sha"},
-		})
 	})
 	mux.HandleFunc("/repos/o/r/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{

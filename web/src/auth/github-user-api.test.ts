@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { GITHUB_API_VERSION } from "@/github-core/client"
 import {
   fetchGithubUser,
   fetchGithubUserWithScopes,
@@ -43,7 +44,7 @@ describe("fetchGithubUser", () => {
     await expect(fetchGithubUser("tok")).resolves.toEqual(user)
   })
 
-  it("sends the bearer token and GitHub Accept header", async () => {
+  it("sends the bearer token, GitHub Accept header, and the client's API version", async () => {
     const fetchMock = vi.fn(
       async () => new Response(JSON.stringify({}), { status: 200 }),
     )
@@ -57,6 +58,7 @@ describe("fetchGithubUser", () => {
         headers: {
           Authorization: "Bearer secret-token",
           Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": GITHUB_API_VERSION,
         },
       }),
     )
@@ -116,6 +118,23 @@ describe("fetchGithubUserWithScopes", () => {
     const result = await fetchGithubUserWithScopes("github_pat_token")
 
     expect(result.scopes).toBeNull()
+  })
+
+  it("sends the same headers as the session fetch, API version included", async () => {
+    mockFetch({ ok: true, status: 200, body: { login: "octocat" } })
+
+    await fetchGithubUserWithScopes("ghp_token")
+
+    expect(fetch).toHaveBeenCalledWith(
+      "https://api.github.com/user",
+      expect.objectContaining({
+        headers: {
+          Authorization: "Bearer ghp_token",
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        },
+      }),
+    )
   })
 
   it("throws GitHubUserFetchError carrying the status on a failed response", async () => {

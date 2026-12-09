@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { DEFAULT_REQUEST_TIMEOUT_MS, createGitHubClient } from "./client"
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  GITHUB_API_VERSION,
+  createGitHubClient,
+} from "./client"
 import { getApiCallCount } from "@/lib/diagnostics/rateLimit"
 
 // Drive aborts with REAL short timeouts, not vitest fake timers: @sinonjs
@@ -77,6 +81,32 @@ describe("createGitHubClient request timeout", () => {
 
   it("exposes a sane default timeout constant", () => {
     expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(15000)
+  })
+})
+
+describe("createGitHubClient API version", () => {
+  // The literal is asserted on purpose: a new REST API version can remove
+  // fields and endpoints, so a bump has to fail here before it ships.
+  it("pins the REST API version", () => {
+    expect(GITHUB_API_VERSION).toBe("2026-03-10")
+  })
+
+  it("sends the pinned version on JSON and raw requests", async () => {
+    const fetchSpy = vi.fn<
+      (url: string, init?: RequestInit) => Promise<Response>
+    >(async () => new Response("{}", { status: 200 }))
+    vi.stubGlobal("fetch", fetchSpy)
+    const client = createGitHubClient({ token: "t" })
+
+    await client.request("/rate_limit", { method: "GET" })
+    await client.requestRaw("/repos/o/r/contents/README.md")
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    for (const [, init] of fetchSpy.mock.calls) {
+      expect(
+        (init?.headers as Record<string, string>)["X-GitHub-Api-Version"],
+      ).toBe(GITHUB_API_VERSION)
+    }
   })
 })
 

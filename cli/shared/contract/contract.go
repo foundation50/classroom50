@@ -372,6 +372,13 @@ const (
 	// extensions never self-update, so stale-binary errors name the command.
 	TeacherExtensionRepo = "foundation50/gh-teacher"
 	StudentExtensionRepo = "foundation50/gh-student"
+
+	// GitHubAPIVersion is the REST API version both CLIs pin on every request.
+	// Hand-mirrored with NO compile-time link in the web GUI
+	// (web/src/github-core/client.ts GITHUB_API_VERSION), the skeleton scripts'
+	// X-GitHub-Api-Version header, and test/e2e/harness_test.go apiVersion;
+	// bump every copy together.
+	GitHubAPIVersion = "2026-03-10"
 )
 
 // FeedbackTemplatePaths are GitHub's native pull request template locations,

@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/foundation50/classroom50-cli-shared/contract"
 )
 
 func TestMark(t *testing.T) {
@@ -44,6 +46,9 @@ func newReleaseServer(t *testing.T, status int, body string) (*httptest.Server, 
 		}
 		if ua := r.Header.Get("User-Agent"); !strings.HasPrefix(ua, "gh-teacher/") {
 			t.Errorf("User-Agent = %q, want gh-teacher/<version>", ua)
+		}
+		if v := r.Header.Get("X-GitHub-Api-Version"); v != contract.GitHubAPIVersion {
+			t.Errorf("X-GitHub-Api-Version = %q, want %q", v, contract.GitHubAPIVersion)
 		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))

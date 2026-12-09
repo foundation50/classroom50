@@ -444,7 +444,7 @@ func TestSkeletonFiles_AutogradeRunner(t *testing.T) {
 		"if: needs.setup.outputs.node != '' && needs.setup.outputs.no-autograder != 'true' && runner.environment != 'self-hosted'",
 		"actions/setup-node@v7",
 		"if: needs.setup.outputs.java != '' && needs.setup.outputs.no-autograder != 'true' && runner.environment != 'self-hosted'",
-		"actions/setup-java@v5",
+		"actions/setup-java@v6",
 		"if: needs.setup.outputs.go != '' && needs.setup.outputs.no-autograder != 'true' && runner.environment != 'self-hosted'",
 		"actions/setup-go@v7",
 		"if: needs.setup.outputs.rust != '' && needs.setup.outputs.no-autograder != 'true' && runner.environment != 'self-hosted'",

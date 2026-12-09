@@ -698,14 +698,16 @@ func TestRepoExistsOnOrg(t *testing.T) {
 func TestDownloadAssetBytes(t *testing.T) {
 	t.Run("happy path returns body", func(t *testing.T) {
 		var (
-			mu        sync.Mutex
-			gotAccept string
-			gotAuth   string
+			mu         sync.Mutex
+			gotAccept  string
+			gotAuth    string
+			gotVersion string
 		)
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			gotAccept = r.Header.Get("Accept")
 			gotAuth = r.Header.Get("Authorization")
+			gotVersion = r.Header.Get("X-GitHub-Api-Version")
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"schema":"classroom50/result/v1"}`))
 		}))
@@ -725,6 +727,9 @@ func TestDownloadAssetBytes(t *testing.T) {
 		}
 		if gotAuth != "Bearer test-token" {
 			t.Errorf("Authorization = %q, want Bearer test-token", gotAuth)
+		}
+		if gotVersion != contract.GitHubAPIVersion {
+			t.Errorf("X-GitHub-Api-Version = %q, want %q", gotVersion, contract.GitHubAPIVersion)
 		}
 	})
 

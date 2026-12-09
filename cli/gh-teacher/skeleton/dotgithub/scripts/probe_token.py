@@ -45,7 +45,7 @@ Environment (set by `probe-token.yaml`):
   CLASSROOM50_SERVICE_TOKEN: the fine-grained PAT to probe.
   GITHUB_REPOSITORY_OWNER:   org name (auto-set by Actions).
   GITHUB_WORKSPACE:          checkout root (holds the per-classroom dirs).
-  GITHUB_API_URL:            API URL on GHES runners.
+  GITHUB_API_URL:            API base URL (auto-set by Actions).
   GH_API_URL:                explicit override (test servers).
 
 Exit codes:
@@ -92,6 +92,10 @@ MAX_RETRY_SLEEP_SECONDS = 60
 TRANSIENT_RETRY_CAP_SECONDS = 30
 BODY_SNIPPET_READ_BYTES = 4096
 
+# REST API version every request pins. Mirrors contract.GitHubAPIVersion (Go)
+# and GITHUB_API_VERSION (web); pinned by test_contract_parity.py.
+GITHUB_API_VERSION = "2026-03-10"
+
 
 # GitHub API transport --------------------------------------------------------
 
@@ -118,7 +122,7 @@ def http_get(url: str, token: str, *, _retries: int = 3) -> tuple[int, bytes]:
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {token}",
                 "User-Agent": "classroom50-probe-token",
-                "X-GitHub-Api-Version": "2022-11-28",
+                "X-GitHub-Api-Version": GITHUB_API_VERSION,
             },
         )
         try:

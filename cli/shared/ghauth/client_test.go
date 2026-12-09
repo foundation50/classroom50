@@ -11,11 +11,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cli/go-gh/v2/pkg/api"
+
+	"github.com/foundation50/classroom50-cli-shared/contract"
 )
 
 func TestWithDeadlineTransport(t *testing.T) {
@@ -277,5 +281,138 @@ func TestNewRESTClient_DialsUnixDomainSocket(t *testing.T) {
 	}
 	if got.Login != "via-socket" {
 		t.Fatalf("login = %q, want the socket server's answer", got.Login)
+	}
+}
+
+type sentRequest struct {
+	versions []string
+	auth     string
+}
+
+// headerRecorder answers every request and keeps the headers each one carried.
+func headerRecorder(t *testing.T) (*url.URL, func() []sentRequest) {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		sent []sentRequest
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sent = append(sent, sentRequest{
+			versions: r.Header.Values("X-GitHub-Api-Version"),
+			auth:     r.Header.Get("Authorization"),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
+	return u, func() []sentRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+}
+
+func recordedClient(t *testing.T, target *url.URL, token string, headers map[string]string) *api.RESTClient {
+	t.Helper()
+	client, err := NewRESTClient(api.ClientOptions{
+		Host:         "github.com",
+		AuthToken:    token,
+		Headers:      headers,
+		Transport:    &hostRewriteTransport{target: target},
+		LogIgnoreEnv: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRESTClient: %v", err)
+	}
+	return client
+}
+
+func getUser(t *testing.T, client *api.RESTClient, times int) {
+	t.Helper()
+	for range times {
+		if err := client.Get("user", nil); err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+	}
+}
+
+// A header key go-gh does not recognize leaves its default version in the map
+// beside ours, and map order then picks one per request. One request therefore
+// proves nothing; this many make a mixed map all but certain to show.
+const versionProbeRequests = 32
+
+func TestNewRESTClient_PinsAPIVersion(t *testing.T) {
+	u, sent := headerRecorder(t)
+	client := recordedClient(t, u, "test-token", nil)
+	getUser(t, client, versionProbeRequests)
+	// Pagination follows Link rel=next, which is an absolute URL.
+	resp, err := client.Request(http.MethodGet, "https://api.github.com/organizations/1/repos?page=2", nil)
+	if err != nil {
+		t.Fatalf("Request (absolute URL): %v", err)
+	}
+	_ = resp.Body.Close()
+
+	got := sent()
+	if len(got) != versionProbeRequests+1 {
+		t.Fatalf("server saw %d requests, want %d", len(got), versionProbeRequests+1)
+	}
+	for i, r := range got {
+		if len(r.versions) != 1 || r.versions[0] != contract.GitHubAPIVersion {
+			t.Fatalf("request %d: X-GitHub-Api-Version = %q, want exactly %q", i, r.versions, contract.GitHubAPIVersion)
+		}
+	}
+}
+
+// A caller's own version wins whatever casing its key uses, and its map is left
+// as it was.
+func TestNewRESTClient_CallerVersionWins(t *testing.T) {
+	// Not go-gh's default, so that default leaking through cannot pass for it.
+	const callerVersion = "caller-version"
+	headers := map[string]string{"x-github-api-version": callerVersion}
+	u, sent := headerRecorder(t)
+	getUser(t, recordedClient(t, u, "test-token", headers), versionProbeRequests)
+
+	got := sent()
+	if len(got) != versionProbeRequests {
+		t.Fatalf("server saw %d requests, want %d", len(got), versionProbeRequests)
+	}
+	for i, r := range got {
+		if len(r.versions) != 1 || r.versions[0] != callerVersion {
+			t.Fatalf("request %d: X-GitHub-Api-Version = %q, want exactly the caller's %q", i, r.versions, callerVersion)
+		}
+	}
+	if len(headers) != 1 || headers["x-github-api-version"] != callerVersion {
+		t.Fatalf("caller's Headers map was modified: %v", headers)
+	}
+}
+
+// Each client authenticates as itself. The service-token check builds a second
+// client beside the teacher's, so header state shared between the two would
+// make it probe with the teacher's token.
+func TestNewRESTClient_ClientsKeepTheirOwnToken(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"no caller headers", nil},
+		{"one caller map for both", map[string]string{"X-Probe": "1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, sent := headerRecorder(t)
+			for _, token := range []string{"teacher-token", "service-token"} {
+				getUser(t, recordedClient(t, u, token, tc.headers), 1)
+			}
+			got := sent()
+			if len(got) != 2 || got[0].auth != "token teacher-token" || got[1].auth != "token service-token" {
+				t.Fatalf("requests = %+v, want each client's own token", got)
+			}
+		})
 	}
 }

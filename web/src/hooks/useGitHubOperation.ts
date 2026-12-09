@@ -15,10 +15,10 @@ export type OperationPhase =
 // banner already shows.
 export type OperationFailure = "dispatch" | "run"
 
-// The dispatch API returns no run id, so `sinceRunId` records the newest
-// matching run before our POST (null = none); ours is the oldest run past it.
-// `startedAt` anchors the timeout across remounts. Persisted to sessionStorage
-// so a remount re-attaches instead of re-enabling the trigger.
+// `sinceRunId` records the newest matching run before our POST (null = none);
+// ours is the oldest run past it. `startedAt` anchors the timeout across
+// remounts. Persisted to sessionStorage so a remount re-attaches instead of
+// re-enabling the trigger.
 export type DispatchState = { sinceRunId: number | null; startedAt: number }
 
 // Terminal once GitHub reports a conclusion, even before status flips to completed.

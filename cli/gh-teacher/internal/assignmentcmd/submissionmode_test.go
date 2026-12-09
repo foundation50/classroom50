@@ -216,12 +216,13 @@ func newSMServer(t *testing.T, cfg smServerConfig) (*httptest.Server, *smFixture
 	// Per-repo git-data write endpoints (config repo + every student repo).
 	gitData := func(repoName string) {
 		base := "/repos/o/" + repoName
+		mux.HandleFunc(base+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+			serveJSON(w, map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+		})
 		mux.HandleFunc(base+"/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPatch {
 				w.WriteHeader(http.StatusOK)
-				return
 			}
-			serveJSON(w, map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 		})
 		mux.HandleFunc(base+"/git/commits/parent-sha", func(w http.ResponseWriter, _ *http.Request) {
 			serveJSON(w, map[string]any{"tree": map[string]string{"sha": "parent-tree"}})
