@@ -17,6 +17,13 @@ publish the extensions (see `.github/workflows/cli-release.yaml`). You no longer
 tag by hand; write Conventional Commit messages and release-please compiles the
 notes.
 
+## [1.60.1](https://github.com/foundation50/classroom50/compare/cli-v1.60.0...cli-v1.60.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **deps:** update dependencies and move to GitHub REST API 2026-03-10 ([#1178](https://github.com/foundation50/classroom50/issues/1178)) ([d81c8ba](https://github.com/foundation50/classroom50/commit/d81c8ba28a66f68f844c4b7ba2f52c857a087406))
+
 ## [1.60.0](https://github.com/foundation50/classroom50/compare/cli-v1.59.1...cli-v1.60.0) (2026-11-16)
 
 
