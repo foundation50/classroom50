@@ -125,7 +125,8 @@ jobs:
           repo="$PREVIEW_REPOSITORY"
           workflow="deploy-pages.yaml"
 
-          # `gh workflow run` returns no run id, so correlate by databaseId: the
+          # `gh workflow run` prints the new run's URL since gh 2.87, but this
+          # step does not parse it yet, so correlate by databaseId: the
           # dispatched run is the lowest id created after this cursor. A
           # timestamp window can't distinguish two dispatches in the same second.
           before="$(

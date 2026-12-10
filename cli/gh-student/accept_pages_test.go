@@ -54,11 +54,11 @@ func pagesTestServer(t *testing.T, org, repoName string, pagesStatus int, pagesM
 	mux.HandleFunc("/repos/"+org+"/"+repoName+"/branches/master", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"sha": "stable"}})
 	})
+	mux.HandleFunc("/repos/"+org+"/"+repoName+"/git/ref/heads/master", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
+	})
 	mux.HandleFunc("/repos/"+org+"/"+repoName+"/git/refs/heads/master", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent"}})
-		case http.MethodPatch:
+		if r.Method == http.MethodPatch {
 			refPatched = true
 			w.WriteHeader(http.StatusOK)
 		}

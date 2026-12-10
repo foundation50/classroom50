@@ -61,11 +61,11 @@ func (m *rosterWriteMock) handler(t *testing.T) http.Handler {
 		http.NotFound(w, r)
 	})
 
+	mux.HandleFunc("/repos/o/classroom50/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+	})
 	mux.HandleFunc("/repos/o/classroom50/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
-		case http.MethodPatch:
+		if r.Method == http.MethodPatch {
 			w.WriteHeader(http.StatusOK)
 		}
 	})

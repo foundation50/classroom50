@@ -5,7 +5,7 @@
 // perpetually overwrite it (description reconciles compare strings for exact
 // equality). One source for every description marshaller.
 //
-// These five are the ONLY divergences, verified against Go 1.26 (the toolchain
+// These five are the ONLY divergences, verified against Go 1.27 (the toolchain
 // both cli go.mod files require) across every C0 code point: Go emits the same
 // short \b \f \n \r \t escapes JSON.stringify does, the same lowercase \u00xx for
 // every other C0 control, and leaves DEL and well-formed non-ASCII raw. So do

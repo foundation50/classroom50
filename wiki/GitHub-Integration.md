@@ -501,6 +501,24 @@ workflow scripts (`collect_scores.py`, `regrade_repos.py`, `probe_token.py`) use
 `urllib` with a bearer token. The tables list the main endpoint families, not
 every call.
 
+Classroom 50 pins GitHub REST API version `2026-03-10` with the
+`X-GitHub-Api-Version` header in the web app's direct API requests, both CLIs,
+and the workflow scripts. The `gh api` calls and GitHub CLI commands in the
+workflows use the version built into the runner's GitHub CLI, and repository
+downloads go through the proxy, which sets its own version.
+
+The workflow files in an organization's `classroom50` repository keep the
+version they were installed with until an owner updates them in one of these
+ways:
+
+- The update banner in the web app.
+- **Re-run setup** in the web app.
+- `gh teacher init` with an upgraded CLI.
+
+GitHub supports the previous version, `2022-11-28`, until March 10, 2028. After
+that, workflow files that still send it stop collecting scores and regrading.
+See [API versions](https://docs.github.com/en/rest/about-the-rest-api/api-versions).
+
 ### `gh teacher` CLI
 
 | Method | Endpoint | Purpose |
@@ -520,7 +538,7 @@ every call.
 | GET / PUT | `/repos/{owner}/{repo}/actions/permissions/workflow` | Read and set `GITHUB_TOKEN` permissions. |
 | PUT | `/repos/{owner}/{repo}/actions/permissions/access` | Allow same-organization reusable workflows. |
 | GET / PUT | `/repos/{owner}/{repo}/actions/secrets/...` | Upload the encrypted service PAT. |
-| GET / POST / PATCH | `/repos/{owner}/{repo}/git/{refs,commits,blobs,trees}` | Tree-commit configuration files (with rebase retry). |
+| GET / POST / PATCH | `/repos/{owner}/{repo}/git/{ref,refs,commits,blobs,trees}` | Tree-commit configuration files (with rebase retry). |
 | GET / POST / PATCH / DELETE | `/orgs/{org}/teams`, `/orgs/{org}/teams/{slug}` | Create, read, update, and delete classroom, staff, invite, and group teams. |
 | GET / PUT / DELETE | `/orgs/{org}/teams/{slug}/members`, `/orgs/{org}/teams/{slug}/memberships/{username}` | Team membership (enrollment, staff roles, groups). |
 | GET / PUT / DELETE | `/orgs/{org}/teams/{slug}/repos/{owner}/{repo}` | Grant staff teams the `classroom50` repository (and read it back: the grant is what proves a team at a staff name is Classroom 50's) and grant the classroom team a private template. |
@@ -545,7 +563,7 @@ every call.
 | GET / PATCH | `/repos/{owner}/{repo}` | Recover from "already exists"; read the template's features and apply the assignment's repository-feature settings (inherit, on, or off). |
 | PUT | `/repos/{owner}/{repo}/collaborators/{username}` | Set the founder role: `push` (individual) or `admin` (legacy group); also backs `gh student invite`. |
 | GET / POST / PUT | `/user/teams`, `/orgs/{org}/teams`, `/orgs/{org}/teams/{slug}/memberships/{username}`, `/orgs/{org}/teams/{slug}/repos/{owner}/{repo}` | Group assignments: find your group, found one (`--new-team`), add teammates, and attach the team to the shared repository. |
-| GET / POST / PATCH | `/repos/{owner}/{repo}/git/{refs,commits,blobs,trees}` + `/branches/{branch}` | Commit the setup files and freeze the `feedback` base branch. |
+| GET / POST / PATCH | `/repos/{owner}/{repo}/git/{ref,refs,commits,blobs,trees}` + `/branches/{branch}` | Commit the setup files and freeze the `feedback` base branch. |
 | GET / POST | `/repos/{owner}/{repo}/pulls`, `/repos/{owner}/{repo}/labels` | Open the feedback pull request at accept. |
 | POST | `/repos/{owner}/{repo}/pages` | Configure the assignment's GitHub Pages site on the new repository (when the assignment sets `pages`). |
 | GET | `/repos/{owner}/{repo}/contents/{path}` | Fetch `.gitignore` and `.github/` from the template (`submit`), and the template's pull request template. |
@@ -612,7 +630,7 @@ For an unlisted classroom, `{classroom}` becomes `{classroom}/{key}`.
 | `CLASSROOM50_SERVICE_TOKEN_EXPIRES_AT`, `CLASSROOM50_SERVICE_TOKEN_NAME` | The web app (Actions variables) | The web app | Show the token's expiry countdown and display name. The CLI doesn't write them, so a CLI-provisioned token shows no tracked expiry. |
 | `GITHUB_TOKEN` | Actions | Runner jobs | Tags, status, Release, feedback pull request. |
 | `GH_DEBUG=api` | Developer | `go-gh` | Log REST traffic. |
-| `GITHUB_REPOSITORY_OWNER` / `GITHUB_API_URL` | Actions | `collect_scores.py` | Organization name and API base (supports Enterprise Server). |
+| `GITHUB_REPOSITORY_OWNER` / `GITHUB_API_URL` | Actions | `collect_scores.py` | Organization name and API base. |
 
 The teacher and student CLIs read credentials from the `gh` auth store (populated
 by `gh teacher login` and `gh student login`), not from `GITHUB_TOKEN`.

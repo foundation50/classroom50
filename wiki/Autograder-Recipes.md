@@ -83,7 +83,7 @@ GitHub-hosted Ubuntu runners ship recent .NET SDKs, so most assignments need
 no runtime block. To pin an exact SDK, grade in a container:
 
 ```json
-{ "container": { "image": "mcr.microsoft.com/dotnet/sdk:8.0" }, "python": "3.14" }
+{ "container": { "image": "mcr.microsoft.com/dotnet/sdk:10.0" }, "python": "3.14" }
 ```
 
 The grading runner is a Python script, so a container image must provide

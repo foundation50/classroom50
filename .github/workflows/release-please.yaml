@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         id: release
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -237,7 +237,8 @@ jobs:
 
           if [ -z "$run_id" ]; then
             # Record the newest existing cli-release run so we can identify the
-            # one we're about to create (gh workflow run returns no run id).
+            # one we're about to create (gh workflow run prints the new run's
+            # URL since gh 2.87, but this step does not parse it yet).
             before="$(gh_retry run list --workflow cli-release.yaml --repo "$GITHUB_REPOSITORY" \
               --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
 

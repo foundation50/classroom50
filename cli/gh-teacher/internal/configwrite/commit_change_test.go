@@ -24,10 +24,11 @@ func TestCommitTreeChange_SendsDeletions(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 		case http.MethodPatch:
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -100,7 +101,7 @@ func TestCommitTreeChange_SendsDeletions(t *testing.T) {
 // deletes must not POST a tree or commit.
 func TestCommitTreeChange_EmptyIsNoOp(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 	})
 	mux.HandleFunc("/repos/o/r/git/commits/", func(w http.ResponseWriter, r *http.Request) {

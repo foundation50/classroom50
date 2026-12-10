@@ -24,12 +24,13 @@ func TestCommitFiles_RetriesOnFreshRepoLag(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": map[string]string{"sha": "parent-sha"},
+		})
+	})
 	mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"object": map[string]string{"sha": "parent-sha"},
-			})
 		case http.MethodPatch:
 			mu.Lock()
 			patchCalled = true
@@ -119,14 +120,15 @@ func TestDropFiles_EmptyShimOmitsWorkflow(t *testing.T) {
 	run := func(t *testing.T, workflowContent string, removeSeededReadme, readmeExists bool) (paths, deleted []string) {
 		var mu sync.Mutex
 		mux := http.NewServeMux()
-		mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPatch {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
+		mux.HandleFunc("/repos/o/r/git/ref/heads/main", func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"object": map[string]string{"sha": "parent-sha"},
 			})
+		})
+		mux.HandleFunc("/repos/o/r/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPatch {
+				w.WriteHeader(http.StatusOK)
+			}
 		})
 		mux.HandleFunc("/repos/o/r/git/commits/parent-sha", func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{

@@ -510,8 +510,9 @@ class TestParityWithEslintRule:
     )
 
     @pytest.fixture(scope="class")
-    def probes(self):
-        return json.loads(self.PROBES_PATH.read_text(encoding="utf-8"))
+    @classmethod
+    def probes(cls):
+        return json.loads(cls.PROBES_PATH.read_text(encoding="utf-8"))
 
     def test_matches_all_fixture_probes(self, probes):
         misses = [c for c in probes["matches"] if not audit.PHYSICAL_CLASS_RE.search(c)]

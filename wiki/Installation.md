@@ -10,7 +10,9 @@ if you're developing the extensions themselves.
 - [Go](https://go.dev/doc/install), only for the build-from-source path.
 
 You don't need to run `gh auth login` first. The `login` commands below handle
-GitHub authentication with the right scopes.
+GitHub authentication with the right scopes. A `gh` older than 2.90 won't
+install an extension until you log in: update `gh`, or run `gh auth login` once
+and continue.
 
 ## Install (recommended)
 
@@ -133,7 +135,7 @@ confirm a binary came from the official release pipeline, replace `PATH-TO-BINAR
 with the downloaded file:
 
 ```sh
-# Build provenance (gh 2.49+). Point --repo at the source monorepo, where the
+# Build provenance (gh 2.93+). Point --repo at the source monorepo, where the
 # attestations are recorded (not the extension repository the binary came from):
 gh attestation verify PATH-TO-BINARY --repo foundation50/classroom50
 
@@ -143,4 +145,6 @@ sha256sum PATH-TO-BINARY
 
 > [!NOTE]
 > If `gh attestation verify` reports "no attestations found", confirm your `gh`
-> is 2.49+ and that you passed `--repo foundation50/classroom50`.
+> is 2.93+ and that you passed `--repo foundation50/classroom50`. Earlier
+> releases can send your GitHub token to hosts other than the GitHub API when
+> you run this command.

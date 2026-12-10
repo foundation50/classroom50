@@ -17,8 +17,9 @@ const logWorkflows = logger.scope("github:workflows")
 // repo's default branch) and the newest dispatch run id are independent reads,
 // so they run together; the baseline must still precede the POST. Run ids are
 // monotonic, so the run this POST creates is the oldest dispatch run whose id
-// exceeds `sinceRunId` (the dispatch API itself returns no run id): no clock
-// comparison, unambiguous when dispatches race.
+// exceeds `sinceRunId`: no clock comparison, unambiguous when dispatches race.
+// The POST's response carries the new run's id (`workflow_run_id`), which is
+// not used yet: the tracker and the banner are keyed by this baseline.
 //
 // `mapError` rewrites a failed baseline read or POST before it propagates
 // (probe-token turns a 404 into ProbeWorkflowMissingError); the config-repo

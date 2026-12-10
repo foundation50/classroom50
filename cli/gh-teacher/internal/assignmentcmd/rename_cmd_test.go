@@ -134,12 +134,13 @@ func newRenameServer(t *testing.T, assignments string, repoNames []string, marke
 	// Shared commit machinery for the config repo and every student repo.
 	commitRoutes := func(repo string, isConfig bool) {
 		base := "/repos/o/" + repo
+		mux.HandleFunc(base+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+		})
 		mux.HandleFunc(base+"/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPatch {
 				w.WriteHeader(http.StatusOK)
-				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
 		})
 		mux.HandleFunc(base+"/git/commits/parent-sha", func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "parent-tree"}})

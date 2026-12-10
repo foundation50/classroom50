@@ -1163,7 +1163,7 @@ func downloadAssetBytes(token, assetURL string) ([]byte, error) {
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "gh-teacher")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("X-GitHub-Api-Version", contract.GitHubAPIVersion)
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", assetURL, err)

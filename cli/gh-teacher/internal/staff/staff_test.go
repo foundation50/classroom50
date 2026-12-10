@@ -121,12 +121,10 @@ func (m *staffMock) handler(t *testing.T) http.Handler {
 			m.grantedRepo[slug] = body.Permission
 			w.WriteHeader(http.StatusNoContent)
 		// git-data commit sequence (mirrors the migrate E2E mock shape)
-		case strings.Contains(path, "/git/refs/heads/"):
-			if r.Method == http.MethodPatch {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
+		case strings.Contains(path, "/git/ref/heads/") && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "parent-sha"}})
+		case strings.Contains(path, "/git/refs/heads/") && r.Method == http.MethodPatch:
+			w.WriteHeader(http.StatusOK)
 		case strings.Contains(path, "/git/commits/parent-sha") && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "parent-tree"}})
 		case strings.HasSuffix(path, "/git/blobs") && r.Method == http.MethodPost:

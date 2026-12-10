@@ -269,9 +269,9 @@ JSON file to `gh teacher assignment add --runtime`:
 {
   "runs-on": "ubuntu-latest",
   "python":  "3.14",
-  "node":    "20",
+  "node":    "26",
   "java":    "21",
-  "go":      "1.23",
+  "go":      "1.27",
   "apt":     ["build-essential", "valgrind"]
 }
 ```
@@ -283,7 +283,7 @@ the image owns the toolchain unless you set `python` explicitly.
 |---|---|
 | `runs-on` | A single runner label (`"ubuntu-latest"`) or an array (`["self-hosted", "gpu"]`). No allow-list: you own the label; each is injection-checked (1 to 10 labels). |
 | `python` / `node` / `java` / `go` | Version passed to the matching `setup-*` action. Skipped when unset (`python` defaults to 3.14 on the host path). |
-| `rust` | Rustup toolchain (`stable`, `1.79`, and so on) through `dtolnay/rust-toolchain`. |
+| `rust` | Rustup toolchain (`stable`, `1.100`, and so on) through `dtolnay/rust-toolchain`. |
 | `apt` | Debian/Ubuntu package names. Linux runners only. Mutually exclusive with `container`. Installed with `apt-get install -y --no-install-recommends`. |
 | `apt-recommends` | `true` drops `--no-install-recommends`, so each `apt` package's recommended packages install too (apt-get's own default). Use it when a package only works with its recommended extras, such as `pandoc` with `texlive`. Requires `apt`; mutually exclusive with `container`. |
 | `container` | Escape hatch. See the custom container details below. |
@@ -299,8 +299,21 @@ AND-ed; a misspelled label won't match a runner. A `container` needs a Linux
 grade job skips *all* managed toolchain/apt setup (even the default Python), so
 the autograder runs against the interpreter and packages your image ships. Bake
 those into the runner image; `runner.py` still installs `pytest` /
-`pytest-json-report` on demand. Detection uses `runner.environment`, so keep
-the runner agent (v2.294.0 or later) up to date.
+`pytest-json-report` on demand.
+
+**Self-hosted runners need a current runner agent.** The grade job detects a self-hosted runner
+with `runner.environment` and checks out the submission with a Node 24 action,
+and GitHub enforces the agent version on its side:
+
+- GitHub refuses to register an agent older than its minimum version
+  (v2.329.0 as of December 2026).
+- GitHub stops sending jobs to a registered agent that goes too long without
+  installing a newer release. Leave automatic updates on (the default). If you
+  registered the runner with `--disableupdate`, install each release yourself.
+
+See GitHub's
+[runner software updates](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#runner-software-updates-on-self-hosted-runners)
+reference for the current update deadline.
 
 **Self-hosted runners must supply the grading tools too.** GitHub-hosted
 images preinstall them, but the Actions runner agent installs none of them, so

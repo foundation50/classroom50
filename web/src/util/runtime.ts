@@ -55,9 +55,11 @@ export const CONTAINER_USER_PATTERN =
 // a teacher can still type any custom version the setup-* action accepts.
 //
 // Version menus list the currently actively-supported (non-EOL) releases as of
-// 2026-07, newest first. Sources: Python devguide, nodejs/Release, Adoptium
+// 2026-12, newest first. Sources: Python devguide, nodejs/Release, Adoptium
 // Temurin support, go.dev release policy. Verify periodically — support windows
-// move. Java lists LTS lines (classroom autograding wants LTS, not the
+// move. Python omits the released 3.15 on purpose: the first entry is also the
+// placeholder, and a blank Python field means the runner default, 3.14.
+// Java lists LTS lines (classroom autograding wants LTS, not the
 // short-lived non-LTS feature releases). Rust uses rustup channel specifiers
 // (`stable`/`nightly`) rather than a pinned-version support window, so its menu
 // leads with the channels and offers a couple of recent pins.
@@ -76,11 +78,11 @@ export const RUNTIME_LANGUAGE_META: Record<
     placeholder: "25",
     versions: ["25", "21", "17", "11"],
   },
-  go: { label: "Go", placeholder: "1.26", versions: ["1.26", "1.25"] },
+  go: { label: "Go", placeholder: "1.27", versions: ["1.27", "1.26"] },
   rust: {
     label: "Rust",
     placeholder: "stable",
-    versions: ["stable", "nightly", "1.89", "1.85"],
+    versions: ["stable", "nightly", "1.100", "1.85"],
   },
 }
 

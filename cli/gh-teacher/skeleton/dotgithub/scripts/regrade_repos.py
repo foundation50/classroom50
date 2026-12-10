@@ -45,7 +45,7 @@ Environment (set by `regrade.yaml`):
   OWNER_FILTER:              optional single repo-owner login; empty means
                              every rostered student for the assignment.
   GITHUB_REPOSITORY_OWNER:   org name (auto-set by Actions).
-  GITHUB_API_URL:            API URL on GHES runners.
+  GITHUB_API_URL:            API base URL (auto-set by Actions).
   GH_API_URL:                explicit override (test servers).
 
 Exit codes:
@@ -120,6 +120,10 @@ BODY_SNIPPET_READ_BYTES = 4096
 THROTTLED = "throttled"
 FATAL = "fatal"
 SKIPPABLE = "skippable"
+
+# REST API version every request pins. Mirrors contract.GitHubAPIVersion (Go)
+# and GITHUB_API_VERSION (web); pinned by test_contract_parity.py.
+GITHUB_API_VERSION = "2026-03-10"
 
 _throttle_sleep_spent = 0.0
 
@@ -1376,7 +1380,7 @@ def _http_send(
         "Accept": accept,
         "Authorization": f"Bearer {token}",
         "User-Agent": "classroom50-regrade",
-        "X-GitHub-Api-Version": "2022-11-28",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
     }
     # A body is always a JSON payload (the rerun/tag POSTs); GET carries none.
     if body is not None:

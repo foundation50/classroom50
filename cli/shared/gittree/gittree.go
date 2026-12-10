@@ -65,9 +65,11 @@ func (c Change) isEmpty() bool {
 
 // RefAndTree returns (parentCommitSHA, parentTreeSHA) for branch. parentTreeSHA
 // becomes the new tree's `base_tree` so unchanged paths inherit without
-// re-uploading.
+// re-uploading. It reads the singular git/ref route: GET on the plural git/refs
+// path is undocumented and answers an array when branch is missing but prefixes
+// another ref.
 func RefAndTree(client *api.RESTClient, owner, repo, branch string) (commitSHA, treeSHA string, err error) {
-	refPath := fmt.Sprintf("repos/%s/%s/git/refs/heads/%s",
+	refPath := fmt.Sprintf("repos/%s/%s/git/ref/heads/%s",
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(branch))
 	var refResp struct {
 		Object struct {
