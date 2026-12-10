@@ -120,6 +120,14 @@
         "override": {
           "type": "boolean",
           "description": "Teacher flag. `true` => the entry is preserved verbatim and never refreshed by collection. `false` => an explicit 'keep refreshing' marker that survives replacement."
+        },
+        "asset_fingerprints": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "description": "Optional. Collector bookkeeping, never shown: submission tag -> a SHA-256 over the ID of the release's `result.json` asset and the submission stored from it (without `late` and `provenance_warning`). While a submission still gives its fingerprint for the asset the release has now, collection credits it instead of downloading the asset again. A regrade (which uploads a new asset) or an edit to the submission changes the fingerprint. A submission without one is downloaded: one stored before the field existed, or from an asset that could not be fingerprinted. A score entered in the web app has none and no release to download. Kept on the entry because submissions keep unknown result.json fields, where a student could supply one."
         }
       }
     },

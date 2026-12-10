@@ -255,6 +255,23 @@ collected" strip reads it. A bucket for an assignment that skips grading (no
 built-in autograder or empty repositories) keeps `entries` empty and lists who
 submitted in a `detected` array (presence and count only, never a score).
 
+Each entry's `asset_fingerprints` holds a hash for each submission that can be
+fingerprinted, made from the ID of its `result.json` asset and the stored
+submission. While both are unchanged, collection credits the stored submission
+instead of downloading the asset again. A regrade uploads a new asset, so it is
+downloaded. So is a submission edited by hand: without `"override": true` on the
+entry, the next run restores the collected score. When a repository needs no
+download, collection usually doesn't list its Releases separately either: it
+reads many repositories per request over GraphQL. It still lists a repository
+separately when:
+
+- that answer is missing, or isn't exactly the stored submissions,
+  newest-published first (for example, an older submission was graded again
+  last, or two Releases were published in the same second);
+- a submission has no fingerprint (such as a score entered in the web app) or
+  has a `provenance_warning`; or
+- the repository has more than 10 Releases, or a Release more than 10 assets.
+
 </details>
 
 ## The `runtime` block
