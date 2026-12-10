@@ -20,10 +20,11 @@ on:
         required: false
         type: string
 
+# Deploy rights are granted on the deploy job only, so the build, which runs
+# npm code, cannot publish. Same split as release-please.yaml, which makes a
+# run here a rehearsal of the release deploy.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -33,6 +34,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
     defaults:
       run:
         working-directory: web
@@ -47,6 +53,11 @@ jobs:
       # .github/actions/web-build-gate. Runs in this checkout so the build below
       # sees the same tree.
       - uses: ./.github/actions/web-build-gate
+
+      # Stamp the commit that was checked out. github.sha is the commit the run
+      # was dispatched on, which is a different one whenever `ref` is set.
+      - id: sha
+        run: echo "value=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # Switches analytics vendors on for this build from repository variables.
       # Which vendors exist, and which variable each reads, lives in the action.
@@ -73,7 +84,7 @@ jobs:
           # falls back to web/package.json. Commit + date give a precise build
           # fingerprint for bug reports.
           VITE_APP_VERSION: ${{ startsWith(inputs.ref, 'web-v') && inputs.ref || '' }}
-          VITE_APP_COMMIT: ${{ github.sha }}
+          VITE_APP_COMMIT: ${{ steps.sha.outputs.value }}
 
       # GitHub Pages has no SPA rewrites; serve the app for unknown deep links.
       - name: Add SPA fallback
@@ -88,17 +99,48 @@ jobs:
 
       - uses: actions/configure-pages@v6
 
+      # A re-run uploads into the same run again, and deploy-pages refuses two
+      # artifacts with one name, so each attempt names its own. The deploy job
+      # reads the name from this job's output: a re-run of failed jobs skips a
+      # build that passed, so run_attempt there no longer matches the upload.
+      - id: artifact
+        run: echo "name=github-pages-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ steps.artifact.outputs.name }}
           # Path is repo-root-relative, not affected by working-directory.
           path: web/dist
 
+  # deploy-pages looks the artifact up once, and the listing can lag the upload
+  # (actions/deploy-pages#451): usually by a few seconds, but reports there
+  # reach most of a minute, so the retry waits 60 s first.
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # Room for two deploy-pages calls, which each wait up to 10 minutes.
+    timeout-minutes: 25
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}
+
+      - name: Wait before retrying the deploy
+        if: ${{ steps.deployment.outcome == 'failure' }}
+        run: |
+          echo "::notice::The first deploy attempt failed (see its error). Trying once more in 60 s."
+          sleep 60
+
+      - id: retry
+        if: ${{ steps.deployment.outcome == 'failure' }}
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}

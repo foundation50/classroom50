@@ -82,7 +82,8 @@ jobs:
         # shellcheck's "expressions don't expand in single quotes" info is a
         # false positive there. It is the only finding across all workflows.
         # `concurrency.queue` is newer than actionlint 1.7.12's schema, so its
-        # syntax check rejects the key publish-pages.yaml needs. Ignored by
+        # syntax check rejects the key publish-pages.yaml and
+        # release-please.yaml use. Ignored by
         # exact message; drop the ignore once a release accepts the key.
         run: |
           set -euo pipefail
