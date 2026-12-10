@@ -23,7 +23,7 @@ export type UpdateAvailableInput = {
 // "unknown" running commit (dev build where git stamping failed) resolves to
 // "no update" so we never nag on incomplete info.
 //
-// Prefix-tolerant: CI stamps the full 40-char github.sha on both sides, but
+// Prefix-tolerant: CI stamps the full 40-char commit SHA on both sides, but
 // local builds stamp a 12-char short hash — a running commit that prefixes the
 // deployed one (or vice versa) is the same commit and must not prompt.
 export function resolveUpdateAvailable(input: UpdateAvailableInput): boolean {
@@ -50,7 +50,8 @@ async function fetchDeployedVersion(): Promise<DeployedVersion> {
 // has been deployed. GitHub Pages serves hashed bundles that self-invalidate,
 // but the entry index.html can't carry Cache-Control, so a long-lived tab
 // could otherwise run a stale build indefinitely. Compares commits, not
-// versions, so redeploys of the same version still count as updates.
+// versions, so a new commit deployed under the same version still counts as an
+// update. A rebuild of the same commit (a same-tag redeploy) does not.
 export function useVersionCheck() {
   const query = useQuery({
     queryKey: ["appUpdate", "deployedVersion"],

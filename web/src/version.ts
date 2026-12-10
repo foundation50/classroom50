@@ -6,7 +6,7 @@ export interface AppVersion {
   /** Semver from package.json, or the `web-v*` release tag when built in CI. */
   version: string
   /**
-   * Commit the build came from. Length varies: full 40-char `github.sha` in CI,
+   * Commit the build came from. Length varies: full 40-char commit SHA in CI,
    * 12-char short hash from the local git fallback. Use `shortCommit()` for
    * display; `commitUrl()` links the raw value (GitHub resolves any prefix).
    */

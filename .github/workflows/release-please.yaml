@@ -29,20 +29,41 @@ name: Release Please
 # downstream step checks what already shipped (CLI run succeeded? production
 # serves the web tag?) and only does the missing part, so a re-run is a no-op
 # once both artifacts are at the same version.
+#
+# Two ways to resume, both limited to the latest release (finishing an older one
+# would publish its CLI as Latest and could put its site back over a newer one):
+#   - "Re-run all jobs" on the release run. It keeps the release commit, and so
+#     also runs this file as it was at that commit. The build and deploy jobs
+#     stop a "Re-run failed jobs" that did not repeat the release-please job,
+#     which would reuse an old production check.
+#   - Dispatch with `version` (e.g. 1.60.1) from main. It skips release-please
+#     and runs the same downstream steps for the existing web-v/cli-v tags. Use
+#     it to pick up a later fix to this file, or when the run that cut the
+#     release is not on the release commit.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version of the latest release to finish deploying and publishing, without the web-v or cli-v prefix, for example 1.60.1. Leave empty to run release-please as on a push.'
+        required: false
+        type: string
 
 permissions:
   contents: write
   pull-requests: write
   actions: write
 
+# queue: max lets every run wait its turn. The default keeps one waiting run and
+# cancels it when another arrives, which could drop the Release PR merge's run
+# or a resume, and a `version` dispatch that displaced a waiting push would skip
+# that push's release-please pass.
 concurrency:
   group: release-please
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release-please:
@@ -60,11 +81,17 @@ jobs:
       # 'true' only when production does not yet serve web_tag (see "Check
       # what production already serves").
       web_deploy: ${{ steps.web.outputs.deploy }}
+      # The run attempt that made that check. "Re-run failed jobs" keeps this
+      # job's outputs, so build and deploy can tell when web_deploy is stale.
+      web_checked_attempt: ${{ steps.web.outputs.attempt }}
     steps:
       - uses: actions/checkout@v7
 
+      # Resuming a named version must not touch the Release PR or cut anything
+      # new, so release-please only runs when no version was given.
       - uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         id: release
+        if: ${{ inputs.version == '' }}
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           target-branch: main
@@ -83,42 +110,104 @@ jobs:
       # the manifest and adopt them ONLY if the tag exists AND points at THIS
       # commit (github.sha). A normal push (tag absent or on another commit) thus
       # still yields empty tags and never deploys — while a re-run of the release
-      # run resumes and completes it idempotently.
+      # run resumes and completes it idempotently. A dispatched `version` names
+      # the tag pair outright, so it resumes that release wherever main points.
       - name: Resolve effective release tags
         id: tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RP_WEB_TAG: ${{ steps.release.outputs['web--tag_name'] }}
           RP_CLI_TAG: ${{ steps.release.outputs['cli--tag_name'] }}
+          RESUME_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
 
-          # Emit a resolved tag for a package: pass through release-please's tag,
-          # else fall back to the manifest tag if it exists on THIS commit. A
-          # false trailing `if` returns 0, so the no-release path yields an empty
-          # tag without tripping `set -e`; keep that `if` last.
+          # Keep the ranges below ASCII-only whatever the runner's locale is.
+          LC_ALL=C
+          if [ -n "$RESUME_VERSION" ] && ! [[ "$RESUME_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::version must be a bare version such as 1.60.1, without the web-v or cli-v prefix."
+            exit 1
+          fi
+
+          # `gh api` GET that retries, then fails the step: a lookup that could
+          # not run must not read as "nothing there", which would turn a resume
+          # into a green no-op. $1 is the gh error text that does mean "nothing
+          # there" (empty for none); on it this prints nothing and succeeds.
+          lookup() {
+            local absent="$1" out err n=0
+            shift
+            err="$(mktemp)" || return 1
+            until out="$(gh api "$@" 2>"$err")"; do
+              if [ -n "$absent" ] && grep -qF -- "$absent" "$err"; then
+                return 0
+              fi
+              n=$((n + 1))
+              if [ "$n" -ge 4 ]; then
+                echo "::error::gh api $1 failed after $n attempts, so nothing was deployed or published. Choose Re-run all jobs once the GitHub API responds. Last error: $(tr '\r\n' '  ' <"$err")" >&2
+                return 1
+              fi
+              sleep $((n * 5))
+            done
+            printf '%s' "$out"
+          }
+
+          # Commit a tag points at, or nothing when there is no such tag. Only
+          # GitHub's own "No commit found" 422 counts: any other 422 is a failure.
+          # `commits/refs/tags/<tag>` peels annotated and lightweight tags alike
+          # and cannot match a branch of the same name.
+          tag_commit() {
+            lookup "No commit found for SHA: refs/tags/$1 (HTTP 422)" \
+              "repos/${GITHUB_REPOSITORY}/commits/refs/tags/$1" --jq '.sha'
+          }
+
+          # A package's version in the manifest on main. It moves when a Release
+          # PR merges, so it can be ahead of the newest tag until that run tags.
+          latest_version() {
+            local manifest
+            manifest="$(lookup '' "repos/${GITHUB_REPOSITORY}/contents/.release-please-manifest.json?ref=main" \
+              -H 'Accept: application/vnd.github.raw+json')" || return 1
+            jq -r --arg p "$1" '.[$p] // empty' <<<"$manifest"
+          }
+
+          # Emit the tag to act on for a package, or nothing. release-please's
+          # own tag passes through. Anything else is a resume: the dispatched
+          # version's tag, which must exist, or the manifest's tag if it is on
+          # THIS commit. Only the latest release resumes (see the header).
+          # Errexit is off inside `$(resolve ...)`, so each failure returns
+          # explicitly.
           resolve() {
             local pkg="$1" rp_tag="$2"
             if [ -n "$rp_tag" ]; then
               printf '%s' "$rp_tag"
               return
             fi
-            local ver
-            ver="$(jq -r --arg p "$pkg" '.[$p] // empty' .release-please-manifest.json)"
-            [ -n "$ver" ] || return 0
-            local tag="${pkg}-v${ver}"
-            local tag_sha
-            tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" \
-              --jq '.object.sha' 2>/dev/null || true)"
-            # Annotated tags resolve to a tag object; dereference to the commit.
-            if [ -n "$tag_sha" ]; then
-              local obj_type
-              obj_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" \
-                --jq '.object.sha' 2>/dev/null || true)"
-              [ -n "$obj_type" ] && tag_sha="$obj_type"
+            local ver="$RESUME_VERSION"
+            if [ -z "$ver" ]; then
+              ver="$(jq -r --arg p "$pkg" '.[$p] // empty' .release-please-manifest.json)" || return 1
             fi
-            if [ "$tag_sha" = "$GITHUB_SHA" ]; then
+            [ -n "$ver" ] || return 0
+            local tag="${pkg}-v${ver}" sha latest
+            sha="$(tag_commit "$tag")" || return 1
+            if [ -n "$RESUME_VERSION" ]; then
+              if [ -z "$sha" ]; then
+                echo "::error::Tag $tag does not exist, so there is no $RESUME_VERSION release to finish. If its Release PR is merged but was never tagged, run this workflow with version left empty." >&2
+                return 1
+              fi
+            elif [ "$sha" != "$GITHUB_SHA" ]; then
+              return 0
+            fi
+            latest="$(latest_version "$pkg")" || return 1
+            if [ -z "$latest" ]; then
+              echo "::error::Could not read the $pkg version from .release-please-manifest.json on main, so nothing was deployed or published. Check that the file lists $pkg, then choose Re-run all jobs." >&2
+              return 1
+            fi
+            if [ "$ver" = "$latest" ]; then
               printf '%s' "$tag"
+            elif [ -n "$RESUME_VERSION" ]; then
+              echo "::error::$ver is not the latest $pkg version: main is at $latest. Only the latest release can be finished. If $latest has no tag yet, run this workflow with version left empty to cut it." >&2
+              return 1
+            else
+              echo "::warning::$tag is on this commit, but main is now at $latest, so there is nothing to finish here." >&2
             fi
           }
 
@@ -128,10 +217,24 @@ jobs:
           echo "cli_tag=$cli_tag" >>"$GITHUB_OUTPUT"
           echo "Resolved web_tag='$web_tag' cli_tag='$cli_tag' (sha $GITHUB_SHA)"
 
+          # release-please reports only the tags it created in this run. One
+          # without the other means an earlier run created half of the release
+          # and this run is not on the release commit, so only one half ships.
+          if [ -n "$web_tag$cli_tag" ] && { [ -z "$web_tag" ] || [ -z "$cli_tag" ]; }; then
+            only="${web_tag:-$cli_tag}"
+            echo "::warning::Resolved only $only, so this run ships half of release ${only#*-v}. To finish it, run this workflow from main with version ${only#*-v}."
+          fi
+
+          # A re-run or dispatch that resolves nothing ends green without having
+          # shipped anything, so say so on the run summary.
+          if [ -z "$web_tag$cli_tag" ] && { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; }; then
+            echo "::notice::No release to finish on this run's commit, so nothing was deployed or published. To finish the latest release, run this workflow from main with its version."
+          fi
+
       # Make a re-run a no-op for web once production already serves this tag
-      # (the CLI publish failed after the deploy, or the tag was shipped by hand
-      # via web-deploy.yaml). Also refuse to roll production back when a re-run
-      # of an OLDER release run finds a newer version live. An unreadable site
+      # (a re-run after the release finished, or the tag was shipped by hand
+      # via web-deploy.yaml). Also refuse to roll production back when a newer
+      # version is live, for example one shipped by hand. An unreadable site
       # deploys, which is also the right call for a first-ever deploy.
       - name: Check what production already serves
         id: web
@@ -159,12 +262,13 @@ jobs:
             echo "Production serves $live; deploying $want."
           fi
           echo "deploy=$deploy" >>"$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
 
       # "Latest" on this repo tracks the web app (classroom50.org). release-please
       # marks every release it creates as latest (no make_latest option —
       # googleapis/release-please#2317), so pin it explicitly: web is latest, the
-      # cli-v* release never is. Gated like the deploy so a re-run of an older
-      # release run can't move Latest backwards.
+      # cli-v* release never is. Gated like the deploy so a run that does not
+      # deploy never moves Latest.
       - name: Pin the Latest release to web
         if: ${{ steps.web.outputs.deploy == 'true' }}
         env:
@@ -264,30 +368,35 @@ jobs:
           # Not wrapped in gh_retry: a failed run must fail fast, not be re-watched.
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status
 
-  # Build + deploy the freshly tagged web release to production. Gated on a real
-  # web release that production does not serve yet (non-empty tag => Release PR
-  # was merged), so a plain push to main never deploys and a re-run after an
+  # Build the freshly tagged web release for production. Gated on a real web
+  # release that production does not serve yet (non-empty tag => Release PR was
+  # merged), so a plain push to main never deploys and a re-run after an
   # out-of-band deploy is a no-op. Mirrors web-deploy.yaml's build so the tagged
   # commit ships stamped with its version.
-  deploy:
+  build:
     needs: release-please
     if: ${{ needs.release-please.outputs.web_deploy == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    concurrency:
-      group: pages
-      cancel-in-progress: false
+      pages: read
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
     defaults:
       run:
         working-directory: web
     steps:
+      # Same refusal as the deploy job's first step, made here so that
+      # "Re-run failed jobs" after a failed build stops before building again.
+      # `.` because the job's default directory, web, is not checked out yet.
+      - name: Require a production check from this attempt
+        if: ${{ needs.release-please.outputs.web_checked_attempt != github.run_attempt }}
+        working-directory: .
+        run: |
+          echo "::error::Production was last checked in an earlier attempt of this run. Choose Re-run all jobs."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           # Check out the tag release-please just created so the build stamps
@@ -330,9 +439,59 @@ jobs:
 
       - uses: actions/configure-pages@v6
 
+      # A re-run uploads into the same run again, and deploy-pages refuses two
+      # artifacts with one name, so each attempt names its own, and the deploy
+      # job takes the name from this job's output.
+      - id: artifact
+        run: echo "name=github-pages-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ steps.artifact.outputs.name }}
           path: web/dist
+
+  # Deploys in its own job: deploy-pages looks the artifact up once, and the
+  # listing can lag the upload (actions/deploy-pages#451), which fails a deploy
+  # that runs straight after the upload. The lag is usually a few seconds, but
+  # reports there reach most of a minute, so the retry waits 60 s first.
+  deploy:
+    needs: [release-please, build]
+    runs-on: ubuntu-latest
+    # Room for two deploy-pages calls, which each wait up to 10 minutes.
+    timeout-minutes: 25
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      # "Re-run failed jobs" does not repeat a release-please job that passed,
+      # so its check of what production serves would be from an earlier attempt
+      # and this job could put an older release back over a newer one.
+      - name: Require a production check from this attempt
+        if: ${{ needs.release-please.outputs.web_checked_attempt != github.run_attempt }}
+        run: |
+          echo "::error::Production was last checked in an earlier attempt of this run. Choose Re-run all jobs."
+          exit 1
 
       - id: deployment
         uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}
+
+      - name: Wait before retrying the deploy
+        if: ${{ steps.deployment.outcome == 'failure' }}
+        run: |
+          echo "::notice::The first deploy attempt failed (see its error). Trying once more in 60 s."
+          sleep 60
+
+      - id: retry
+        if: ${{ steps.deployment.outcome == 'failure' }}
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}

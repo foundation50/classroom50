@@ -40,9 +40,10 @@ concurrency:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
-    # Covers build + test + publish plus the wait on the preview repo's Pages
-    # deploy (which can queue behind its own `pages` concurrency group).
-    timeout-minutes: 20
+    # Covers build + test + publish plus the waits on the preview repo's Pages
+    # deploy: three quick failures, or one run that hangs until its own
+    # 15-minute limit, so this job still gets to report it.
+    timeout-minutes: 30
     env:
       PREVIEW_REPOSITORY: foundation50/classroom50-web-preview
     defaults:
@@ -125,52 +126,87 @@ jobs:
           repo="$PREVIEW_REPOSITORY"
           workflow="deploy-pages.yaml"
 
-          # `gh workflow run` prints the new run's URL since gh 2.87, but this
-          # step does not parse it yet, so correlate by databaseId: the
-          # dispatched run is the lowest id created after this cursor. A
-          # timestamp window can't distinguish two dispatches in the same second.
-          before="$(
-            gh run list \
-              --repo "$repo" \
-              --workflow "$workflow" \
-              --event workflow_dispatch \
-              --json databaseId \
-              --jq '[.[].databaseId] | max // 0' \
-              --limit 20
-          )"
-
-          gh workflow run "$workflow" --repo "$repo" --ref main
-
-          run_id=""
-          for _ in {1..30}; do
-            run_id="$(
+          # Dispatch the preview repo's Pages deploy and wait for it; sets
+          # run_id. Called from an `if`, where `set -e` is off, so each step
+          # that must not be skipped past returns explicitly.
+          dispatch_and_watch() {
+            # `gh workflow run` prints the new run's URL since gh 2.87, but this
+            # step does not parse it yet, so correlate by databaseId: the
+            # dispatched run is the lowest id created after this cursor. A
+            # timestamp window can't distinguish two dispatches in the same
+            # second.
+            local before
+            before="$(
               gh run list \
                 --repo "$repo" \
                 --workflow "$workflow" \
                 --event workflow_dispatch \
                 --json databaseId \
-                --jq "map(select(.databaseId > $before)) | min_by(.databaseId) | .databaseId // \"\"" \
+                --jq '[.[].databaseId] | max // 0' \
                 --limit 20
-            )"
+            )" || return 1
 
-            if [ -n "$run_id" ]; then
-              break
+            run_id=""
+            gh workflow run "$workflow" --repo "$repo" --ref main || return 1
+
+            for _ in {1..30}; do
+              run_id="$(
+                gh run list \
+                  --repo "$repo" \
+                  --workflow "$workflow" \
+                  --event workflow_dispatch \
+                  --json databaseId \
+                  --jq "map(select(.databaseId > $before)) | min_by(.databaseId) | .databaseId // \"\"" \
+                  --limit 20
+              )" || run_id=""
+
+              if [ -n "$run_id" ]; then
+                break
+              fi
+
+              sleep 2
+            done
+
+            if [ -z "$run_id" ]; then
+              echo "Timed out waiting for preview Pages workflow to start" >&2
+              return 1
             fi
 
-            sleep 2
+            # `gh run watch` also exits 1 when one of its own API calls fails, so
+            # read the run's result before calling the deploy failed.
+            local state
+            for _ in {1..5}; do
+              gh run watch "$run_id" --repo "$repo" --exit-status && return 0
+              state="$(
+                gh run view "$run_id" --repo "$repo" --json status,conclusion \
+                  --jq '.status + "/" + (.conclusion // "")'
+              )" || state=""
+              case "$state" in
+                completed/success) return 0 ;;
+                completed/*) return 1 ;;
+              esac
+              sleep 10
+            done
+            return 1
+          }
+
+          # Each dispatch is a new preview-repo run with its own artifact, so a
+          # failed attempt is safe to repeat. Name every failed target run so
+          # the red X is self-service.
+          attempts=3
+          for attempt in $(seq 1 "$attempts"); do
+            run_id=""
+            if dispatch_and_watch; then
+              exit 0
+            fi
+            if [ -n "$run_id" ]; then
+              url="$(gh run view "$run_id" --repo "$repo" --json url --jq .url || true)"
+              echo "::warning::Preview Pages deploy failed (attempt $attempt of $attempts): $url"
+            fi
+            if [ "$attempt" -lt "$attempts" ]; then
+              sleep 20
+            fi
           done
 
-          if [ -z "$run_id" ]; then
-            echo "Timed out waiting for preview Pages workflow to start" >&2
-            exit 1
-          fi
-
-          # A failure here is the *target* deploy failing; the new artifact is
-          # already on `build` but the live site still serves the previous
-          # deploy. Surface the target run so the red X is self-service.
-          if ! gh run watch "$run_id" --repo "$repo" --exit-status; then
-            url="$(gh run view "$run_id" --repo "$repo" --json url --jq .url)"
-            echo "Preview Pages deploy failed: $url" >&2
-            echo "The build branch holds the new artifact but the site still serves the previous deploy; re-run to retry." >&2
-            exit 1
-          fi
+          echo "::error::Preview deploy did not finish after $attempts attempts. The preview repository's build branch holds the new site, but preview.classroom50.org still serves the previous one. To retry, run: gh workflow run web-deploy-preview.yaml"
+          exit 1

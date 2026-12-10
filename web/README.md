@@ -55,7 +55,8 @@ workflow.
 Production deploys to [classroom50.org](https://classroom50.org) only when the
 release-please Release PR is merged and a `web-v*` release is created. Manual
 production redeploys are available through `.github/workflows/web-deploy.yaml`
-as an escape hatch.
+as an escape hatch. To finish a release whose deploy failed, see
+[Retrying a failed release](../CONTRIBUTING.md#retrying-a-failed-release).
 
 The GitHub OAuth client ID comes from the `VITE_GITHUB_CLIENT_ID` repository
 variable (Settings → Secrets and variables → Actions → Variables) — it is a

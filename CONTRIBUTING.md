@@ -157,7 +157,10 @@ these in full.
 
 You can also trigger `cli-release` manually from the Actions tab
 (`workflow_dispatch` with a `cli-v*` tag) — useful for re-running a failed
-publish or forcing provenance attestation on a private repo.
+publish or forcing provenance attestation on a private repo. After a failed
+publish during a release, retry the release run instead (see
+[Retrying a failed release](#retrying-a-failed-release)), which also deploys
+the web app.
 
 ## Releasing the web app (maintainers)
 
@@ -196,11 +199,62 @@ To force a specific version (e.g., a first `1.0.0` or a jump), land a commit on
 
 [`web-deploy`](.github/workflows/web-deploy.yaml) is retained only as a manual
 escape hatch (`workflow_dispatch` with an optional `ref`) to re-publish a chosen
-tag/branch/SHA to production without cutting a release.
+tag/branch/SHA to production without cutting a release. Use it to redeploy a
+version that production already reports, which retrying a release skips:
+`gh workflow run web-deploy.yaml -f ref=web-v1.60.1`. Open tabs are prompted to
+reload only when the deployed commit changes, so a redeploy of the same tag does
+not prompt them.
 
 Requirement (repo/org Settings, one-time): enable "Allow GitHub Actions to
 create and approve pull requests" so release-please can open its release PR with
 the default `GITHUB_TOKEN`.
+
+### Retrying a failed release
+
+A release run can fail partway, for example in the Pages deploy or the CLI
+publish, and leave production and the CLIs on different versions. A retry checks
+what already shipped and does only the missing part. Only the latest release can
+be retried. An older one is superseded, and finishing it could put an older site
+or CLI back over a newer one.
+
+First check which run failed. The release merge also starts a separate
+`web Deploy to Preview (preview.classroom50.org)` run, and a failure there does
+not mean the release failed. If its deploy step failed, it has already tried the
+preview deploy three times. The next web change merged to `main` deploys preview
+again. To redeploy sooner, run `gh workflow run web-deploy-preview.yaml`.
+
+When the `Release Please` run failed:
+
+- **Re-run the failed run.** Open the failed `Release Please` run in the Actions
+  tab and choose **Re-run all jobs**. The run keeps its commit, so this resumes
+  the release even after `main` has moved on. **Re-run failed jobs** skips the
+  jobs that passed, so the `build` or `deploy` job can stop and tell you to use
+  **Re-run all jobs**: neither acts on an earlier attempt's check of what
+  production serves.
+- **Dispatch by version.** Run
+  `gh workflow run release-please.yaml -f version=1.60.1` with the latest
+  released version, or open **Run workflow** in the Actions tab and enter it.
+  This skips release-please and finishes the existing `web-vX.Y.Z` and
+  `cli-vX.Y.Z` release. Use it when a re-run is not enough:
+  - The fix was to `release-please.yaml`. A re-run uses that file from the
+    release commit.
+  - The run is more than 30 days old and can no longer be re-run.
+  - A run ended green with a "No release to finish" notice or a
+    "Resolved only" warning.
+
+Neither a re-run nor a dispatch picks up a fix to `cli-release.yaml`, to
+`.github/actions/`, or to the code, because the CLI publish and the web build
+run at the release tags. Ship that kind of fix in a new release. A change under
+`.github/` alone does not open a release PR, so the release also needs a `fix:`
+or `feat:` commit under `web/` or `cli/`.
+
+To confirm a retry did its work, open the **Resolve effective release tags**
+step of the `release-please` job. It prints both tags when it resumed a release,
+for example `Resolved web_tag='web-v1.60.1' cli_tag='cli-v1.60.1'`. In a green
+run, a skipped `build` and `deploy` after that mean production already serves
+that version, which <https://classroom50.org/version.json> shows. In a failed
+run, they are skipped because the `release-please` job failed, and the run
+deployed nothing.
 
 ## License
 
