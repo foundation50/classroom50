@@ -204,7 +204,7 @@ export function parseRosterCsv(csv: string): ParsedRosterCsv {
 // as the CLI trims too.
 function headerProblems(
   fields: readonly string[],
-  renamedHeaders: Record<string, string> | undefined,
+  renamedHeaders: Papa.ParseMeta["renamedHeaders"],
 ): RosterCsvProblem[] {
   if (fields.length === 0) {
     return [

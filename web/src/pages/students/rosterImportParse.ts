@@ -139,7 +139,7 @@ const structuralErrorOf = (
 // happened to come first, so the file is refused instead. Mirrors the CLI's
 // parseImportLayout, which rejects the same shape.
 const duplicateRecognizedHeader = (
-  renamedHeaders: Record<string, string> | undefined,
+  renamedHeaders: Papa.ParseMeta["renamedHeaders"],
 ): string | undefined =>
   Object.values(renamedHeaders ?? {}).find((original) =>
     (RECOGNIZED_IMPORT_HEADERS as readonly string[]).includes(original),

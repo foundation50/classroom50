@@ -76,14 +76,19 @@ permissions:
 
 jobs:
   pytest:
+    name: ${{ matrix.python-version == '3.14' && 'pytest' || format('pytest ({0})', matrix.python-version) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    strategy:
+      matrix:
+        # Assignments default to 3.14, while the teacher workflows run on 3.15.
+        python-version: ['3.14', '3.15']
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.14'
+          python-version: ${{ matrix.python-version }}
 
       - name: Install test deps
         # pytest-json-report: the declarative grader's pytest-type tests

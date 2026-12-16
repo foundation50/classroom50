@@ -10,7 +10,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // SchemaV1 is the versioned sentinel stamped into `.classroom50.yaml` at
