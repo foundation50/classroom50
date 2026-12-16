@@ -837,11 +837,12 @@ skipped.
    `<classroom>-<assignment>-<username>` and walks its `submit/*` releases. No
    releases means the member hasn't accepted or submitted yet (a staff member
    who never accepted drops out here).
-3. Downloads and schema-validates each `result.json`, checking its identity
-   against the source repository (a hostile payload can't land in another student's
-   scores). For a group assignment, it credits the group team's live rostered
-   members; for a legacy group assignment, it reads the repository's collaborators
-   and records the credited members.
+3. Downloads each `result.json` that `scores.json` doesn't already hold and
+   schema-validates it, checking its identity against the source repository (a
+   hostile payload can't land in another student's scores). For a group
+   assignment, it credits the group team's live rostered members; for a legacy
+   group assignment, it reads the repository's collaborators and records the
+   credited members.
 4. Upserts the results into `scores.json`, newest first. If the assignment has a
    `due`, each submission is marked `late` or not. Entries flagged
    `"override": true` are preserved verbatim.

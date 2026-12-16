@@ -74,6 +74,9 @@ type ScoreEntry = {
   team_slug?: string
   submissions: SubmissionRecord[]
   override?: boolean
+  // Collector bookkeeping by submission tag (scores-v1), never shown: lets the
+  // next run skip downloading what it already stored. Preserved on RMW.
+  asset_fingerprints?: Record<string, string>
 }
 
 type AssignmentBucket = {
