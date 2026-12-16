@@ -16,7 +16,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 MATERIALIZE="$REPO_ROOT/cli/gh-teacher/skeleton/dotgithub/scripts/materialize_tests.py"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/classroom50-declarative-verify.XXXXXX")"
+# Python 3.15 checks the venv prefix against the normalized path.
+tmp_root="${TMPDIR:-/tmp}"
+WORK="$(mktemp -d "${tmp_root%/}/classroom50-declarative-verify.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 echo "workdir: $WORK"
 

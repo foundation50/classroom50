@@ -17,7 +17,7 @@ import (
 	"net/http"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/foundation50/classroom50-cli-shared/contract"
 )

@@ -8,7 +8,7 @@ require (
 	github.com/cli/go-gh/v2 v2.17.1
 	github.com/foundation50/classroom50-cli-shared v0.0.0
 	github.com/spf13/cobra v1.10.2
-	gopkg.in/yaml.v3 v3.0.1
+	go.yaml.in/yaml/v4 v4.0.0
 )
 
 require (
@@ -28,6 +28,7 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 replace github.com/foundation50/classroom50-cli-shared => ../shared
