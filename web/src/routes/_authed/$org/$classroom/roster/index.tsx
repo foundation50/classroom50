@@ -6,7 +6,9 @@ import StudentListPage from "@/pages/StudentListPage"
 export const Route = createFileRoute("/_authed/$org/$classroom/roster/")({
   component: StudentListPage,
   validateSearch: (search: Record<string, unknown>): { q?: string } => {
-    const q = typeof search.q === "string" ? search.q.trim() : ""
+    // The app used to put quotes around number-like usernames (?q="12345").
+    const q =
+      typeof search.q === "string" ? search.q.replaceAll('"', "").trim() : ""
     return q ? { q } : {}
   },
 })

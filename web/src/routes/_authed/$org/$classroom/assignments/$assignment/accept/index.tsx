@@ -11,11 +11,10 @@ import { isValidSecret } from "@/util/secret"
 export const Route = createFileRoute(
   "/_authed/$org/$classroom/assignments/$assignment/accept/",
 )({
-  validateSearch: (search: Record<string, unknown>): { k?: string } => ({
-    k:
-      typeof search.k === "string" && isValidSecret(search.k)
-        ? search.k
-        : undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>): { k?: string } => {
+    // The app used to put quotes around number-like keys (?k="2026").
+    const k = typeof search.k === "string" ? search.k.replaceAll('"', "") : ""
+    return { k: isValidSecret(k) ? k : undefined }
+  },
   component: AcceptAssignmentPage,
 })
