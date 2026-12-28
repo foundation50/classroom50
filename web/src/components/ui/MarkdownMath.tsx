@@ -1,6 +1,7 @@
 import ReactMarkdown, { type Options } from "react-markdown"
 import rehypeKatex, { type Options as KatexOptions } from "rehype-katex"
 
+// katex is pinned in package.json: newer releases are slower on some formulas.
 import "katex/dist/katex.min.css"
 
 // The math-enabled renderer behind Markdown.tsx's lazy import; see that file
