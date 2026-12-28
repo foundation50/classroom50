@@ -17,6 +17,13 @@ publish the extensions (see `.github/workflows/cli-release.yaml`). You no longer
 tag by hand; write Conventional Commit messages and release-please compiles the
 notes.
 
+## [1.60.2](https://github.com/foundation50/classroom50/compare/cli-v1.60.1...cli-v1.60.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deps:** update dependencies, with libsodium 0.9 and Mona Sans 6 ([#1184](https://github.com/foundation50/classroom50/issues/1184)) ([f048e6e](https://github.com/foundation50/classroom50/commit/f048e6eb527b253d070fc918ec27a05b36bc18d6))
+
 ## [1.60.1](https://github.com/foundation50/classroom50/compare/cli-v1.60.0...cli-v1.60.1) (2026-12-10)
 
 
