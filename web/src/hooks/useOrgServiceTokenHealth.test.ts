@@ -60,7 +60,7 @@ describe("useOrgServiceTokenHealth", () => {
     getServiceTokenStatus.mockImplementation((_client: unknown, org: unknown) =>
       Promise.resolve(
         org === "orgA"
-          ? present({ expiresAt: "2027-01-01T00:00:00Z" })
+          ? present({ expiresAt: "2099-01-01T00:00:00Z" })
           : present({ expiresAt: "2020-01-01T00:00:00Z" }),
       ),
     )
