@@ -17,6 +17,13 @@ classroom50.org (see `.github/workflows/web-release-please.yaml`). You no longer
 edit this file or tag by hand; write Conventional Commit messages and
 release-please compiles the notes.
 
+## [1.60.3](https://github.com/foundation50/classroom50/compare/web-v1.60.2...web-v1.60.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **web:** stop accept links from dropping number-like access keys ([#1186](https://github.com/foundation50/classroom50/issues/1186)) ([73f92eb](https://github.com/foundation50/classroom50/commit/73f92ebca34363b90b6286d4abb724b371dcbc82))
+
 ## [1.60.2](https://github.com/foundation50/classroom50/compare/web-v1.60.1...web-v1.60.2) (2026-12-28)
 
 

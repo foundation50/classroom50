@@ -17,6 +17,13 @@ publish the extensions (see `.github/workflows/cli-release.yaml`). You no longer
 tag by hand; write Conventional Commit messages and release-please compiles the
 notes.
 
+## [1.60.3](https://github.com/foundation50/classroom50/compare/cli-v1.60.2...cli-v1.60.3) (2026-12-29)
+
+
+### Miscellaneous Chores
+
+* **cli:** Synchronize classroom50 versions
+
 ## [1.60.2](https://github.com/foundation50/classroom50/compare/cli-v1.60.1...cli-v1.60.2) (2026-12-28)
 
 
