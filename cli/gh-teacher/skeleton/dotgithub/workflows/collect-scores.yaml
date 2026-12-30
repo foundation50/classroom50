@@ -10,9 +10,11 @@ name: Collect Scores
 # the autograde flow is collected like a student; staff who never
 # accepted have no repo, hence no releases, hence no entry. It pages
 # through each expected `<classroom>-<assignment>-<username>` repo's
-# `submit/*` releases and downloads `result.json` from each. Single-writer
-# by design: no concurrent ingest, no per-student dispatch event, no broad
-# cross-repo write secret.
+# `submit/*` releases (several repos at a time, after a bulk GraphQL read
+# that settles the repos with nothing new) and downloads `result.json` from
+# each release it can't credit from scores.json. Single-writer by design:
+# no concurrent ingest, no per-student dispatch event, no broad cross-repo
+# write secret.
 
 # The run list shows only the workflow name by default, so a scoped collect
 # and an org-wide sweep look identical there. Spell the scope out in the run

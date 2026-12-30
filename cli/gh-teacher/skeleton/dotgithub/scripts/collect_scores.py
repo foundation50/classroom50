@@ -25,10 +25,13 @@ record carries `"late": true|false` (its `datetime` vs. `due`), advisory only;
 late submissions are still collected and scored.
 
 Single writer per scores.json. Re-runs are idempotent: unchanged submissions
-are no-ops, and `"override": true` entries are preserved verbatim so teacher
-corrections aren't overwritten. Per-classroom writes are atomic (tmp +
-os.replace). A missing release is not an error (student hasn't
-accepted/submitted); the per-assignment "X of Y submitted" log shows coverage.
+are no-ops, a release already stored is credited from scores.json instead of
+downloaded again (see reusable_submission), a repo with nothing new is read in
+bulk instead of listed on its own (see bulk_submit_releases), and
+`"override": true` entries are preserved verbatim so teacher corrections aren't
+overwritten. Per-classroom writes are atomic (tmp + os.replace). A missing
+release is not an error (student hasn't accepted/submitted); the per-assignment
+"X of Y submitted" log shows coverage.
 
 Environment (set by `collect-scores.yaml`):
   CLASSROOM50_SERVICE_TOKEN: fine-grained PAT. Needs Organization ->
@@ -52,10 +55,13 @@ Exit codes:
 
 from __future__ import annotations
 
+import collections
 import concurrent.futures
 import csv
 import datetime
 import hashlib
+import http.client
+import io
 import json
 import os
 import pathlib
@@ -151,15 +157,41 @@ _throttle_sleep_spent = 0.0
 # deadline (kept in `_throttle_local`), never earlier.
 _throttle_sleep_until = 0.0
 _throttle_local = threading.local()
-# Guards the throttle accounting and _request_count: the bulk listings fetch
-# pages on a thread pool, so the transport runs concurrently.
+# Guards the throttle accounting, _request_count and the request window: the
+# bulk listings and the per-assignment walk run the transport on a thread pool.
 _transport_lock = threading.Lock()
 _request_count = 0
+
+# Requests the transport lets through per rolling minute, across every thread.
+# GitHub's secondary limit is 900 points a minute (a GET is one point, a PUT
+# five); the walk's workers would pass it, and each throttle then costs a
+# minute of sleep. 800 leaves room for the grant PUTs and a regrade run that
+# shares the token.
+REQUESTS_PER_MINUTE = 800
+_request_times: collections.deque[float] = collections.deque()
 
 # Pages fetched at once by the bulk listings. GitHub's secondary limit allows
 # 100 concurrent requests; a handful keeps a 90-page org listing to seconds
 # without crowding the per-repo reads that follow.
 PARALLEL_PAGE_WORKERS = 8
+
+# Repos read at once by the per-assignment walk: one release listing plus a
+# download per new release for each repo settled_releases didn't settle.
+# Throughput is paced by REQUESTS_PER_MINUTE, not by this count.
+PARALLEL_REPO_WORKERS = 8
+
+# What one bulk_submit_releases query asks for. GitHub prices a query on these
+# limits rather than on what it returns, about one point per nine repos here. A
+# repo that exceeds one is listed on its own.
+BULK_REPOS_PER_QUERY = 50
+BULK_RELEASES_PER_REPO = 10
+BULK_ASSETS_PER_RELEASE = 10
+
+# Failed bulk queries a run puts up with before it lists every repo on its own.
+# Each can take a minute and a half of timeouts and retries, so during a GraphQL
+# outage a run that kept asking would hit the workflow's `timeout-minutes`.
+MAX_BULK_FAILURES = 3
+_bulk_failures = 0
 
 # Upper bound on the pages a bulk listing will fan out to (50k items). The
 # sequential walk's 100-page cap read a 10k-repo org as "unlistable" and fell
@@ -428,6 +460,7 @@ def main() -> int:
                 assignment_filter=assignment_filter,
                 repo_index=repo_index,
                 team_members=team_members,
+                stored=stored_submissions(scores),
             )
         except urllib.error.HTTPError as exc:
             # Auth (401/403) and synthetic-network (599) failures on COLLECTION
@@ -1232,6 +1265,7 @@ class SubmissionDetector:
             )
             return None, False
         if not detections:
+            log_repo(self._org, repo_name, "no submission yet")
             return None, True
         record = detected_record(
             username, detections, self._due, trust_times=self._mode != "tag"
@@ -1253,6 +1287,9 @@ class SubmissionDetector:
                 return None, False
             record["member_usernames"] = list(members)
             record["team_slug"] = team_slug
+        log_repo(
+            self._org, repo_name, f"{record['count']} ungraded submission(s) detected"
+        )
         return record, True
 
 
@@ -1306,7 +1343,9 @@ def collect_detected(
         repo_index=repo_index,
     )
     # team_usernames arrives already case-insensitively deduped (the
-    # list_enrolled_logins union), so each repo is polled exactly once.
+    # list_enrolled_logins union), so each repo is polled exactly once. The
+    # index answers on this thread; the reads fan out (see collect_classroom).
+    targets: list[tuple[str, str]] = []
     for username in poll_owners:
         repo_name = assignment_repo_name(classroom_short, slug, username)
         if repo_index is not None and not repo_index.contains(repo_name):
@@ -1314,13 +1353,176 @@ def collect_detected(
             # not a failed read), so a stale record for it should go.
             visited.add(username.lower())
             continue
-        record, read = detector.detect(username, repo_name)
+        targets.append((username, repo_name))
+    detections = _parallel_map(
+        lambda target: detector.detect(*target), targets, workers=PARALLEL_REPO_WORKERS
+    )
+    for (username, _repo_name), (record, read) in zip(targets, detections):
         if read:
             visited.add(username.lower())
         if record is not None:
             records.append(record)
 
     return assignment_type, records, visited
+
+
+# Fields collection adds to a submission. Every run judges them anew, so it
+# drops any copy that result.json or scores.json carries.
+COLLECTED_FIELDS = ("late", "provenance_warning")
+
+
+class StoredSubmission(NamedTuple):
+    """A submission as scores.json holds it, with the fingerprint its entry
+    holds for it, if any (see asset_fingerprint)."""
+
+    record: dict[str, Any]
+    fingerprint: str | None
+
+
+def stored_submissions(
+    scores: dict[str, Any],
+) -> dict[tuple[str, str], dict[str, StoredSubmission]]:
+    """(slug, lowercased owner) -> that entry's submissions by tag, in stored
+    order: what reusable_submission can credit without a download.
+
+    Fingerprints are read from the entry, never from a submission. Collection
+    stores result.json fields it doesn't know, so a student could have put one
+    there, even before this script knew fingerprints."""
+    stored: dict[tuple[str, str], dict[str, StoredSubmission]] = {}
+    for slug, bucket in scores["assignments"].items():
+        for entry in bucket.get("entries") or []:
+            owner = row_key(entry) if isinstance(entry, dict) else None
+            if owner is None:
+                continue
+            fingerprints = entry.get("asset_fingerprints")
+            if not isinstance(fingerprints, dict):
+                fingerprints = {}
+            stored[(slug, owner)] = {
+                tag: StoredSubmission(record, fingerprints.get(tag))
+                for record in entry.get("submissions") or []
+                if isinstance(record, dict)
+                and isinstance(tag := record.get("submission"), str)
+            }
+    return stored
+
+
+def asset_fingerprint(
+    release: dict[str, Any], record: dict[str, Any]
+) -> str | None:
+    """A hash of the node ID of `release`'s result.json asset and of what
+    `record` stores from that asset.
+
+    GitHub never changes an asset's bytes under its ID: a regrade uploads a new
+    asset. So a stored record that still gives the fingerprint it was stored
+    with is what downloading the release's asset would store. A new asset, one
+    that came with another release moved onto the tag, or an edit to the record
+    changes the fingerprint. None, so nothing is reused, unless there is exactly
+    one result.json asset, with an ID, and the record isn't nested too deeply to
+    hash."""
+    assets = result_assets(release)
+    asset_id = assets[0].get("node_id") if len(assets) == 1 else None
+    if not isinstance(asset_id, str) or not asset_id:
+        return None
+    content = {
+        k: v for k, v in record.items() if k != "assignment" and k not in COLLECTED_FIELDS
+    }
+
+    def number(text: str) -> float | int:
+        value = float(text)
+        return int(value) if value.is_integer() else value
+
+    try:
+        # A score override in the web app rewrites all of scores.json, and
+        # JavaScript writes 1.0 as 1: both have to give the same hash.
+        canonical = json.loads(
+            json.dumps([asset_id, content], sort_keys=True), parse_float=number
+        )
+        return hashlib.sha256(json.dumps(canonical).encode("utf-8")).hexdigest()
+    except RecursionError:
+        # json.dumps allows less nesting than the json.loads that read the
+        # asset; one hostile release must not abort the run.
+        return None
+
+
+def reusable_submission(
+    release: dict[str, Any],
+    stored: dict[str, StoredSubmission] | None,
+    *,
+    classroom_short: str,
+    slug: str,
+    username: str,
+    assignment_type: str,
+) -> dict[str, Any] | None:
+    """The record `stored` under `release`'s tag as a result.json candidate, or
+    None when the release must be downloaded: nothing is stored under the tag,
+    the record isn't what an earlier run stored from the asset the release has
+    now (see asset_fingerprint), or it no longer validates under today's
+    manifest, as after a mode flip."""
+    submission = (stored or {}).get(release.get("tag_name") or "")
+    if submission is None or submission.fingerprint is None:
+        return None
+    if submission.fingerprint != asset_fingerprint(release, submission.record):
+        return None
+    # The bucket-key `assignment` isn't stored, but validate_result checks it.
+    candidate = {**submission.record, "assignment": slug}
+    try:
+        validate_result(
+            candidate,
+            classroom_short,
+            slug,
+            username,
+            expected_type=assignment_type,
+        )
+    except ValueError:
+        return None
+    return candidate
+
+
+def settled_releases(
+    listed: list[dict[str, Any]] | None,
+    stored: dict[str, StoredSubmission] | None,
+    *,
+    classroom_short: str,
+    slug: str,
+    username: str,
+    assignment_type: str,
+) -> list[dict[str, Any]] | None:
+    """The releases of a repo its bulk_submit_releases listing settles, or None
+    when it needs a REST listing.
+
+    Settled means the listing, newest-published first, names exactly the stored
+    submissions in their stored order, each release is the workflow's, and
+    collect_release_history would credit each one from `stored` without a
+    download, which the bulk listing can't serve. Anything else is for REST to
+    decide, including the order where REST doesn't go by publication. A release
+    missing from the listing is never taken as deleted, and a login GraphQL
+    withholds never becomes a provenance warning."""
+    if not listed or stored is None:
+        return None
+    published: dict[str, datetime.datetime] = {}
+    for release in listed:
+        published_at = parse_rfc3339(release.get("published_at"))
+        if published_at is None or release_provenance_problem(release) is not None:
+            return None
+        reusable = reusable_submission(
+            release,
+            stored,
+            classroom_short=classroom_short,
+            slug=slug,
+            username=username,
+            assignment_type=assignment_type,
+        )
+        if reusable is None:
+            return None
+        published[release["tag_name"]] = published_at
+    if len(set(published.values())) != len(listed):
+        return None  # Equal times leave the order open.
+    newest_first = sorted(
+        listed, key=lambda release: published[release["tag_name"]], reverse=True
+    )
+    if [release["tag_name"] for release in newest_first] != list(stored):
+        return None
+    return newest_first
 
 
 def collect_release_history(
@@ -1336,66 +1538,88 @@ def collect_release_history(
     assignment_type: str,
     renamed_from: str | None,
     due: datetime.datetime | None,
-) -> tuple[list[dict[str, Any]], int]:
+    stored: dict[str, StoredSubmission] | None = None,
+) -> tuple[list[dict[str, Any]], int, dict[str, str]]:
     """One repo's creditable submissions, newest first, as
-    (history, validation_rejected).
+    (history, validation_rejected, fingerprints).
 
     Each release's result.json is downloaded and validated independently; a
     single bad/missing one warns and is skipped without dropping the others.
+    A release whose result `stored` (the owner's submissions by tag) already
+    holds is credited from there instead (see reusable_submission).
     `validation_rejected` counts releases present and downloaded but FAILED
     validate_result (the mode-flip / identity-mismatch symptom), kept distinct
     from a benign download error or missing asset so the caller's "mode flipped"
-    warning fires only on the real symptom."""
+    warning fires only on the real symptom. `fingerprints` holds each
+    submission's asset_fingerprint by tag, for the next run."""
     history: list[dict[str, Any]] = []
     validation_rejected = 0
+    fingerprints: dict[str, str] = {}
     for release in releases:
-        try:
-            candidate = download_result_asset(api_url, release, service_token)
-        except urllib.error.HTTPError as exc:
-            if classify(exc) is not SKIPPABLE:
-                raise
-            emit_warning(
-                f"{org}/{repo_name}: result.json download failed for "
-                f"{release.get('tag_name')!r}: HTTP {exc.code} "
-                f"({exc.reason or 'no reason'}); skipping that submission"
-            )
-            continue
-        except AssetMissingError as exc:
-            emit_warning(
-                f"{org}/{repo_name}: {release.get('tag_name')!r}: {exc}; "
-                f"skipping that submission"
-            )
-            continue
-        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-            # RecursionError: json.loads on a deeply nested asset; one hostile
-            # release must skip, not abort the run.
-            emit_warning(
-                f"{org}/{repo_name}: result.json malformed for "
-                f"{release.get('tag_name')!r} ({exc}); skipping that submission"
-            )
-            continue
+        candidate = reusable_submission(
+            release,
+            stored,
+            classroom_short=classroom_short,
+            slug=slug,
+            username=username,
+            assignment_type=assignment_type,
+        )
+        if candidate is None:
+            try:
+                candidate = download_result_asset(api_url, release, service_token)
+            except urllib.error.HTTPError as exc:
+                if classify(exc) is not SKIPPABLE:
+                    raise
+                emit_warning(
+                    f"{org}/{repo_name}: result.json download failed for "
+                    f"{release.get('tag_name')!r}: HTTP {exc.code} "
+                    f"({exc.reason or 'no reason'}); skipping that submission"
+                )
+                continue
+            except AssetMissingError as exc:
+                emit_warning(
+                    f"{org}/{repo_name}: {release.get('tag_name')!r}: {exc}; "
+                    f"skipping that submission"
+                )
+                continue
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+                # RecursionError: json.loads on a deeply nested asset; one hostile
+                # release must skip, not abort the run.
+                emit_warning(
+                    f"{org}/{repo_name}: result.json malformed for "
+                    f"{release.get('tag_name')!r} ({exc}); skipping that submission"
+                )
+                continue
 
-        # validate_result enforces identity (owner == repo owner) AND that
-        # `assignment_type` matches the manifest mode, so a mode-flipped or
-        # mis-typed result is rejected here; no separate assignment_type
-        # cross-check needed afterward.
-        try:
-            validate_result(
-                candidate,
-                classroom_short,
-                slug,
-                username,
-                expected_type=assignment_type,
-                renamed_from=renamed_from,
-            )
-        except ValueError as exc:
-            emit_warning(
-                f"{org}/{repo_name}: invalid result.json for "
-                f"{release.get('tag_name')!r} ({exc}); skipping that submission"
-            )
-            validation_rejected += 1
-            continue
+            # validate_result enforces identity (owner == repo owner) AND that
+            # `assignment_type` matches the manifest mode, so a mode-flipped or
+            # mis-typed result is rejected here; no separate assignment_type
+            # cross-check needed afterward.
+            try:
+                validate_result(
+                    candidate,
+                    classroom_short,
+                    slug,
+                    username,
+                    expected_type=assignment_type,
+                    renamed_from=renamed_from,
+                )
+            except ValueError as exc:
+                emit_warning(
+                    f"{org}/{repo_name}: invalid result.json for "
+                    f"{release.get('tag_name')!r} ({exc}); skipping that submission"
+                )
+                validation_rejected += 1
+                continue
 
+        for field in COLLECTED_FIELDS:
+            candidate.pop(field, None)
+        # The release's own tag, whatever the payload names: the next run looks
+        # the record up by it (see reusable_submission).
+        candidate["submission"] = release["tag_name"]
+        fingerprint = asset_fingerprint(release, candidate)
+        if fingerprint is not None:
+            fingerprints[release["tag_name"]] = fingerprint
         # Lateness is advisory, marked per submission on the record itself
         # (each carries its own datetime).
         if due is not None and not mark_late(candidate, due):
@@ -1404,9 +1628,8 @@ def collect_release_history(
                 f"{candidate.get('datetime')!r} is not an RFC 3339 timestamp; "
                 f"cannot mark lateness"
             )
-        # Judged from the release metadata, never the payload: strip any copy a
-        # hand-written result.json carries. See release_provenance_problem.
-        candidate.pop("provenance_warning", None)
+        # Judged from the release metadata, never the payload. See
+        # release_provenance_problem.
         problem = release_provenance_problem(release)
         if problem is not None:
             candidate["provenance_warning"] = problem
@@ -1419,7 +1642,7 @@ def collect_release_history(
         # `assignment`. Keeps result/v1 shape: owner + assignment_type +
         # submitted_by, no usernames.
         history.append({k: v for k, v in candidate.items() if k != "assignment"})
-    return history, validation_rejected
+    return history, validation_rejected, fingerprints
 
 
 class MemberAttribution(NamedTuple):
@@ -1526,13 +1749,15 @@ def build_entry_row(
     attribution: MemberAttribution,
     roster_meta: dict[str, dict[str, str]],
     history: list[dict[str, Any]],
+    fingerprints: dict[str, str],
 ) -> dict[str, Any]:
     """The gradebook entry: identity/keying at the top, the full per-submission
     detail ONLY inside `submissions` (newest first). `owner` is the stable
     per-bucket key (repo owner from the <classroom>-<assignment>-<username>
     formula), invariant across re-collects even when a group's member set
     changes, so apply_updates replaces the entry in place. For a group or team
-    entry `member_usernames` sits right after `owner`. `_assignment` / `_type` are
+    entry `member_usernames` sits right after `owner`. `fingerprints` becomes
+    `asset_fingerprints` (see stored_submissions). `_assignment` / `_type` are
     transport-only hints for apply_updates (bucket slug + type), stripped on
     store."""
     entry_row: dict[str, Any] = {
@@ -1554,8 +1779,24 @@ def build_entry_row(
             if value:
                 entry_row[field] = value
     entry_row["submissions"] = history
+    if fingerprints:
+        entry_row["asset_fingerprints"] = fingerprints
     return entry_row
 
+
+class OwnerOutcome(NamedTuple):
+    """What reading one repo of an assignment produced. Workers return these
+    and the walk tallies them in owner order, so the counts and the written
+    order never depend on which read finished first."""
+
+    entry: dict[str, Any] | None = None
+    detected: dict[str, Any] | None = None
+    # Whether the repo was definitely read (see SubmissionDetector.detect).
+    visited: bool = False
+    # Releases present but none creditable, by validation (the mode-flip symptom).
+    mode_flip: bool = False
+    degraded: bool = False
+    team_read_failed: bool = False
 
 
 def collect_classroom(
@@ -1570,6 +1811,7 @@ def collect_classroom(
     assignment_filter: str = "",
     repo_index: RepoIndex | None = None,
     team_members: "TeamMembers | None" = None,
+    stored: dict[tuple[str, str], dict[str, StoredSubmission]] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     int,
@@ -1600,8 +1842,12 @@ def collect_classroom(
     `assignment_filter` (an assignment slug, empty for all) narrows the walk to
     one assignment, the web app's per-assignment "Sync now" scope. Sibling
     assignments' buckets in scores.json are untouched (apply_updates upserts).
+
+    `stored` (see stored_submissions) is what scores.json holds, so a release
+    whose result is already there is credited without a download.
     """
     roster_meta = roster_meta or {}
+    stored = stored or {}
     results: list[dict[str, Any]] = []
     group_attribution_degraded = 0
     # Team submissions skipped because the group team's member list could not
@@ -1775,45 +2021,47 @@ def collect_classroom(
         # Repos under THIS assignment whose only submissions were rejected by
         # validation (mode-flip symptom); reported once per assignment below.
         mode_flip_repos: list[str] = []
-        for username in poll_owners:
-            repo_name = assignment_repo_name(classroom_short, slug, username)
-            # A name the index doesn't know has no repo, so its release poll
-            # would 404 and read as "not submitted" anyway: same outcome, one
-            # request less. A definite "not accepted" also retires any stale
-            # detected record.
-            if repo_index is not None and not repo_index.contains(repo_name):
-                detected_visited.add(username.lower())
-                continue
-
-            try:
-                releases = all_submit_releases(api_url, org, repo_name, service_token)
-            except urllib.error.HTTPError as exc:
-                if classify(exc) is not SKIPPABLE:
-                    raise
-                emit_warning(
-                    f"{org}/{repo_name}: release listing failed: HTTP {exc.code} "
-                    f"({exc.reason or 'no reason'}); skipping"
-                )
-                continue
-            except (json.JSONDecodeError, ValueError) as exc:
-                emit_warning(f"{org}/{repo_name}: release listing malformed ({exc}); skipping")
-                continue
+        def read_owner(
+            username: str, repo_name: str, bulk_listing: list[dict[str, Any]] | None
+        ) -> OwnerOutcome:
+            """One repo of the walk, on a worker thread. Everything it touches
+            is per-call or read-only; the caller tallies the outcome. Bound to
+            this assignment's locals: _parallel_map returns before the next."""
+            owner_stored = stored.get((slug, username.lower()))
+            releases = settled_releases(
+                bulk_listing, owner_stored,
+                classroom_short=classroom_short, slug=slug, username=username,
+                assignment_type=assignment_type,
+            )
+            if releases is None:
+                try:
+                    releases = all_submit_releases(api_url, org, repo_name, service_token)
+                except urllib.error.HTTPError as exc:
+                    if classify(exc) is not SKIPPABLE:
+                        raise
+                    emit_warning(
+                        f"{org}/{repo_name}: release listing failed: HTTP {exc.code} "
+                        f"({exc.reason or 'no reason'}); skipping"
+                    )
+                    return OwnerOutcome()
+                except (json.JSONDecodeError, ValueError) as exc:
+                    emit_warning(
+                        f"{org}/{repo_name}: release listing malformed ({exc}); skipping"
+                    )
+                    return OwnerOutcome()
             if not releases:
                 # No graded submission: the student hasn't accepted, hasn't
                 # pushed, or pushed without the autograder publishing. Detection
                 # tells the last two apart. Individual misses are quiet; the
                 # per-assignment summary reports the gap.
                 record, read = detector.detect(username, repo_name)
-                if read:
-                    detected_visited.add(username.lower())
-                if record is not None:
-                    detected_records.append(record)
-                continue
+                return OwnerOutcome(detected=record, visited=read)
 
-            history, validation_rejected = collect_release_history(
+            history, validation_rejected, fingerprints = collect_release_history(
                 api_url, org, repo_name, releases, service_token,
                 classroom_short=classroom_short, slug=slug, username=username,
                 assignment_type=assignment_type, renamed_from=renamed_from, due=due,
+                stored=owner_stored,
             )
 
             if not history:
@@ -1827,9 +2075,7 @@ def collect_classroom(
                 # than one per repo), and so main() can distinguish this from a
                 # token-access problem. A benign asset-missing / transient repo
                 # does NOT count here.
-                if validation_rejected:
-                    mode_flip_repos.append(repo_name)
-                continue
+                return OwnerOutcome(mode_flip=bool(validation_rejected))
 
             # A skipped repo keeps its prior entry (see MemberAttribution.skipped).
             attribution = attribute_submission_members(
@@ -1837,19 +2083,73 @@ def collect_classroom(
                 is_team=is_team, is_group=is_group,
                 service_token=service_token, roster_logins=roster_logins,
             )
-            if attribution.degraded:
-                group_attribution_degraded += 1
             if attribution.skipped is not None:
-                if attribution.skipped == "team-read-failed":
-                    team_attribution_failed += 1
-                continue
+                return OwnerOutcome(
+                    degraded=attribution.degraded,
+                    team_read_failed=attribution.skipped == "team-read-failed",
+                )
 
             entry_row = build_entry_row(
-                slug, assignment_type, username, attribution, roster_meta, history
+                slug, assignment_type, username, attribution, roster_meta, history,
+                fingerprints,
             )
-            results.append(entry_row)
+            log_repo(org, repo_name, f"{len(history)} graded submission(s) collected")
             # Graded now, so a detected record from an earlier run is stale.
-            detected_visited.add(username.lower())
+            return OwnerOutcome(
+                entry=entry_row, visited=True, degraded=attribution.degraded
+            )
+
+        # The index answers on this thread (a name it has not resolved would
+        # probe); the reads fan out, and the outcomes are tallied in owner
+        # order, so the counts and the written order never depend on which
+        # read finished first.
+        targets: list[tuple[str, str]] = []
+        for username in poll_owners:
+            repo_name = assignment_repo_name(classroom_short, slug, username)
+            # A name the index doesn't know has no repo, so its release poll
+            # would 404 and read as "not submitted" anyway: same outcome, one
+            # request less. A definite "not accepted" also retires any stale
+            # detected record.
+            if repo_index is not None and not repo_index.contains(repo_name):
+                detected_visited.add(username.lower())
+                continue
+            targets.append((username, repo_name))
+        # Only a repo whose stored submissions fit one page, and all have a
+        # fingerprint and no warning, can be settled by its bulk listing.
+        listed = bulk_submit_releases(
+            api_url,
+            org,
+            [
+                repo
+                for username, repo in targets
+                if (owner_stored := stored.get((slug, username.lower())))
+                and len(owner_stored) <= BULK_RELEASES_PER_REPO
+                and all(
+                    s.fingerprint is not None and "provenance_warning" not in s.record
+                    for s in owner_stored.values()
+                )
+            ],
+            service_token,
+        )
+        outcomes = _parallel_map(
+            lambda target: read_owner(*target, listed.get(target[1])),
+            targets,
+            workers=PARALLEL_REPO_WORKERS,
+        )
+        for (username, repo_name), outcome in zip(targets, outcomes):
+            if outcome.visited:
+                detected_visited.add(username.lower())
+            if outcome.detected is not None:
+                detected_records.append(outcome.detected)
+            if outcome.mode_flip:
+                mode_flip_repos.append(repo_name)
+            if outcome.degraded:
+                group_attribution_degraded += 1
+            if outcome.team_read_failed:
+                team_attribution_failed += 1
+            if outcome.entry is None:
+                continue
+            results.append(outcome.entry)
             submitted += 1
             if not is_team and username.strip().lower() not in student_logins:
                 staff_submitted += 1
@@ -3484,6 +3784,13 @@ def all_submit_releases(
         if exc.code == 404:
             return []
         raise
+    return _published_submit_releases(releases)
+
+
+def _published_submit_releases(
+    releases: Iterable[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The submit/* releases among `releases`, in order."""
     return [
         release
         for release in releases
@@ -3493,6 +3800,199 @@ def all_submit_releases(
         # assets aren't downloadable anyway, so skip it.
         and release.get("draft") is not True
     ]
+
+
+def bulk_submit_releases(
+    api_url: str, owner: str, repos: Sequence[str], token: str
+) -> dict[str, list[dict[str, Any]]]:
+    """all_submit_releases for many repos at once, keyed by repo name. One REST
+    listing per repo spends a classroom's whole hourly budget once it has a few
+    thousand repos, however little changed; GraphQL reads BULK_REPOS_PER_QUERY
+    of them per request, on a budget of its own.
+
+    The records have the fields of the REST ones that settled_releases reads,
+    in no particular order, and no asset `url` to download from. Only a repo
+    read completely is in the result. Any other is absent, never empty or
+    partial, and the caller lists it on its own: one that is missing, renamed or
+    unreadable, that an error names, or that has more than one page of releases
+    or assets. A query that fails leaves out all its repos with a warning, and
+    after MAX_BULK_FAILURES of them the run sends no more. A spent GraphQL
+    budget ends bulk listing at once, since REST has its own. A secondary limit
+    can cover both, so listing the repos one by one could deepen it, and it
+    propagates.
+
+    One query at a time: GitHub allows GraphQL 60 seconds of server time per
+    minute, which concurrent queries can exceed."""
+    global _bulk_failures
+    listed: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(repos), BULK_REPOS_PER_QUERY):
+        if _bulk_failures >= MAX_BULK_FAILURES:
+            break
+        batch = repos[start:start + BULK_REPOS_PER_QUERY]
+        try:
+            listed.update(_bulk_release_query(api_url, owner, batch, token))
+            continue
+        except urllib.error.HTTPError as exc:
+            verdict = rate_limit_verdict(exc)
+            if verdict is None:
+                problem = f"HTTP {exc.code} ({exc.reason or 'no reason'})"
+                _bulk_failures += 1
+            else:
+                problem, wait = verdict
+                # Only the hourly budget has no wait (see rate_limit_verdict).
+                if wait is not None:
+                    raise
+                _bulk_failures = MAX_BULK_FAILURES
+        except (json.JSONDecodeError, ValueError) as exc:
+            problem = str(exc)
+            _bulk_failures += 1
+        emit_warning(
+            f"{owner}: bulk release listing failed for {len(batch)} repo(s): "
+            f"{problem}; listing each one instead"
+        )
+        if _bulk_failures >= MAX_BULK_FAILURES:
+            emit_warning(
+                f"{owner}: no more bulk release listings this run; "
+                f"listing every remaining repo on its own"
+            )
+    return listed
+
+
+def _bulk_release_query(
+    api_url: str, owner: str, repos: Sequence[str], token: str
+) -> dict[str, list[dict[str, Any]]]:
+    """One bulk_submit_releases query. Names travel as variables, never in the
+    query text, and fields come back under their REST names. Raises ValueError
+    when the response as a whole is unusable."""
+    names = {f"r{i}": repo for i, repo in enumerate(repos)}
+    params = "".join(f", ${alias}: String!" for alias in names)
+    selections = " ".join(
+        f"{alias}: repository(owner: $owner, name: ${alias}, followRenames: false) "
+        "{ ...submissions }"
+        for alias in names
+    )
+    # orderBy is for speed alone (settled_releases sorts): without it GitHub
+    # takes about twice as long, too near the 10 seconds it allows a query.
+    query = (
+        f"query($owner: String!{params}) {{ {selections} }} "
+        "fragment submissions on Repository { "
+        f"releases(first: {BULK_RELEASES_PER_REPO}, "
+        "orderBy: {field: CREATED_AT, direction: DESC}) { pageInfo { hasNextPage } "
+        "nodes { tag_name: tagName draft: isDraft published_at: publishedAt "
+        "author { login } "
+        f"assets: releaseAssets(first: {BULK_ASSETS_PER_RELEASE}) {{ "
+        "pageInfo { hasNextPage } nodes { name node_id: id "
+        "uploader: uploadedBy { login } } } } } }"
+    )
+    _status, body, _headers = _http_request(
+        "POST",
+        _graphql_url(api_url),
+        token,
+        accept="application/vnd.github+json",
+        body=json.dumps({"query": query, "variables": {"owner": owner, **names}}).encode(
+            "utf-8"
+        ),
+        reject=_graphql_throttle,
+    )
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected a GraphQL object, got {type(payload).__name__}")
+    data, errors = payload.get("data"), payload.get("errors") or []
+    if not isinstance(errors, list):
+        raise ValueError(f"malformed GraphQL errors: {errors!r}")
+    unread: set[str] = set()
+    for error in errors:
+        detail = error if isinstance(error, dict) else {}
+        path = detail.get("path")
+        if (
+            not isinstance(data, dict)
+            or detail.get("type") not in ("NOT_FOUND", "FORBIDDEN")
+            or not isinstance(path, list)
+            or not path
+            or not isinstance(path[0], str)
+            or path[0] not in names
+        ):
+            # Not just one repo refused (a resource limit, say), so any of them
+            # may be cut short.
+            raise ValueError(f"GraphQL error: {detail.get('message') or error}")
+        unread.add(path[0])
+    if not isinstance(data, dict):
+        raise ValueError("GraphQL response carries no data")
+
+    listed: dict[str, list[dict[str, Any]]] = {}
+    for alias, repo in names.items():
+        releases = None if alias in unread else _complete_releases(data.get(alias))
+        if releases is not None:
+            listed[repo] = _published_submit_releases(releases)
+    return listed
+
+
+def _complete_releases(repository: Any) -> list[dict[str, Any]] | None:
+    """A GraphQL repository's releases with each one's assets as a plain list,
+    or None unless every release and asset is there."""
+    if not isinstance(repository, dict):
+        return None
+    nodes = _complete_nodes(repository.get("releases"))
+    if nodes is None:
+        return None
+    releases: list[dict[str, Any]] = []
+    for node in nodes:
+        assets = _complete_nodes(node.get("assets"))
+        if assets is None:
+            return None
+        releases.append({**node, "assets": assets})
+    return releases
+
+
+def _complete_nodes(connection: Any) -> list[dict[str, Any]] | None:
+    """A GraphQL connection's nodes, or None when any is missing: a null node
+    or a further page."""
+    if not isinstance(connection, dict):
+        return None
+    nodes, page = connection.get("nodes"), connection.get("pageInfo")
+    if not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes):
+        return None
+    if not isinstance(page, dict) or page.get("hasNextPage") is not False:
+        return None
+    return nodes
+
+
+def _graphql_url(api_url: str) -> str:
+    """The GraphQL endpoint for a REST base URL. GHES serves REST under
+    `/api/v3` and GraphQL at `/api/graphql`."""
+    return api_url.rstrip("/").removesuffix("/v3") + "/graphql"
+
+
+def _graphql_throttle(
+    url: str, body: bytes, headers: Any
+) -> urllib.error.HTTPError | None:
+    """GitHub answers a throttled GraphQL query with status 200 and an error in
+    the body: that error as the 403 REST sends, so rate_limit_verdict decides
+    it like any other throttle. None for every other response.
+
+    Only an error tied to no path is matched on its message: one about a repo
+    quotes the repo's name, which a student's login is part of."""
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return None  # The caller reports a malformed body.
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    for error in errors if isinstance(errors, list) else []:
+        if not isinstance(error, dict):
+            continue
+        message = str(error.get("message") or "")
+        if error.get("type") in ("RATE_LIMITED", "RATE_LIMIT") or (
+            not error.get("path")
+            and any(marker in message.lower() for marker in RATE_LIMIT_BODY_MARKERS)
+        ):
+            return urllib.error.HTTPError(
+                url,
+                403,
+                "GraphQL rate limit",
+                headers,
+                io.BytesIO(f"rate limit exceeded: {message}".encode("utf-8")),
+            )
+    return None
 
 
 class IncompleteListing(ValueError):
@@ -3549,14 +4049,18 @@ def _dict_items(batch: list[Any]) -> list[dict[str, Any]]:
     return [item for item in batch if isinstance(item, dict)]
 
 
-def _parallel_map(fn: Callable[[Any], Any], items: Sequence[Any]) -> list[Any]:
-    """`fn` over `items`, PARALLEL_PAGE_WORKERS at a time, results in input
-    order. The first failure propagates and abandons the items not yet started
-    (in-flight requests still finish, bounded by their own timeout)."""
+def _parallel_map(
+    fn: Callable[[Any], Any],
+    items: Sequence[Any],
+    workers: int = PARALLEL_PAGE_WORKERS,
+) -> list[Any]:
+    """`fn` over `items`, `workers` at a time, results in input order. The
+    first failure propagates and abandons the items not yet started (in-flight
+    requests still finish, bounded by their own timeout)."""
     if not items:
         return []
     with concurrent.futures.ThreadPoolExecutor(
-        max_workers=min(PARALLEL_PAGE_WORKERS, len(items))
+        max_workers=min(workers, len(items))
     ) as pool:
         futures = [pool.submit(fn, item) for item in items]
         try:
@@ -4030,6 +4534,12 @@ def attribute_group_members(
         )
 
 
+def result_assets(release: dict[str, Any]) -> list[dict[str, Any]]:
+    """The release's `result.json` asset records, name matched
+    case-insensitively."""
+    return [c for c in (release.get("assets") or []) if _is_result_asset(c)]
+
+
 def download_result_asset(
     api_url: str, release: dict[str, Any], token: str
 ) -> dict[str, Any]:
@@ -4041,10 +4551,7 @@ def download_result_asset(
         json.JSONDecodeError if the bytes don't parse as JSON.
         ValueError if the asset is too large.
     """
-    matches = [
-        c for c in (release.get("assets") or [])
-        if _is_result_asset(c)
-    ]
+    matches = result_assets(release)
     # Runs once per release in the history walk, so errors name THIS release.
     release_label = release.get("tag_name") or release.get("url") or "release"
     if not matches:
@@ -4151,13 +4658,16 @@ def _http_request(
     accept: str,
     body: bytes | None = None,
     max_bytes: int | None = None,
+    reject: Callable[[str, bytes, Any], urllib.error.HTTPError | None] | None = None,
     _retries: int = 3,
 ) -> tuple[int, bytes, Any]:
     """The one transport: issue `method url` with bearer auth and return
     (status, body, response headers). Retries 5xx/429 and throttled 403s with
-    backoff (see retry_delay). The custom redirect handler strips Authorization
-    before following GitHub's asset-download redirect to S3 (otherwise the
-    signed URL rejects the forwarded token)."""
+    backoff (see retry_delay). `reject(url, body, headers)` may name the error a
+    2xx response stands for, which is then retried or raised like a real one.
+    The custom redirect handler strips Authorization before following GitHub's
+    asset-download redirect to S3 (otherwise the signed URL rejects the
+    forwarded token)."""
     headers = {
         "Accept": accept,
         "Authorization": f"Bearer {token}",
@@ -4168,12 +4678,16 @@ def _http_request(
         headers["Content-Type"] = "application/json"
     for attempt in range(_retries):
         req = urllib.request.Request(url, method=method, data=body, headers=headers)
+        _wait_for_request_slot()
         _count_request()
         try:
             with _OPENER.open(req, timeout=30) as resp:
                 resp_body = (
                     resp.read(max_bytes) if max_bytes is not None else resp.read()
                 )
+                rejection = reject(url, resp_body, resp.headers) if reject else None
+                if rejection is not None:
+                    raise rejection
                 return resp.status, resp_body, resp.headers
         except urllib.error.HTTPError as exc:
             delay = retry_delay(exc, attempt)
@@ -4181,13 +4695,19 @@ def _http_request(
                 time.sleep(delay)
                 continue
             raise
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            http.client.HTTPException,
+        ) as exc:
             # A connect-phase failure is wrapped in URLError, but a timeout/reset
             # during resp.read() raises socket.timeout (= TimeoutError, an
-            # OSError) which is NOT a URLError, so a stalled response body would
-            # otherwise escape this retry path and crash past main()'s HTTPError
-            # handler. Catch all three so a read-phase stall retries and wraps
-            # into the synthetic 599 that classify() treats as FATAL.
+            # OSError) and a body cut short raises IncompleteRead (an
+            # HTTPException). Neither is a URLError, so a stalled or truncated
+            # response body would otherwise escape this retry path and crash
+            # past main()'s HTTPError handler. Catch them all so it retries and
+            # wraps into the synthetic 599 that classify() treats as FATAL.
             if attempt < _retries - 1:
                 time.sleep(2 ** attempt)
                 continue
@@ -4212,6 +4732,22 @@ def request_count() -> int:
     end-of-run summary."""
     with _transport_lock:
         return _request_count
+
+
+def _wait_for_request_slot() -> None:
+    """Block until the rolling minute has room for one more request
+    (REQUESTS_PER_MINUTE), so the parallel walk paces itself under GitHub's
+    secondary limit instead of tripping it and sleeping a throttle out."""
+    while True:
+        now = time.monotonic()
+        with _transport_lock:
+            while _request_times and _request_times[0] <= now - 60:
+                _request_times.popleft()
+            if len(_request_times) < REQUESTS_PER_MINUTE:
+                _request_times.append(now)
+                return
+            wait = _request_times[0] + 60 - now
+        time.sleep(wait)
 
 
 def team_repo_permission(
@@ -4456,16 +4992,31 @@ def classify(exc: urllib.error.HTTPError) -> str:
 # Workflow-command output -----------------------------------------------------
 
 
+def _write_line(stream: Any, line: str) -> None:
+    """One write per line, flushed. The walk logs from several threads, and
+    print() writes the text and its newline separately, so two threads' lines
+    could otherwise interleave; the flush keeps a piped stdout (block-buffered)
+    in step with the warnings on stderr instead of arriving in bursts."""
+    stream.write(line + "\n")
+    stream.flush()
+
+
 def emit_error(message: str) -> None:
-    print(f"::error::{message}", file=sys.stderr)
+    _write_line(sys.stderr, f"::error::{message}")
 
 
 def emit_warning(message: str) -> None:
-    print(f"::warning::{message}", file=sys.stderr)
+    _write_line(sys.stderr, f"::warning::{message}")
 
 
 def emit_notice(message: str) -> None:
-    print(f"::notice::{message}", file=sys.stderr)
+    _write_line(sys.stderr, f"::notice::{message}")
+
+
+def log_repo(org: str, repo_name: str, outcome: str) -> None:
+    """One line per student repo the run read, so the Actions log shows which
+    repo was just collected."""
+    _write_line(sys.stdout, f"{org}/{repo_name}: {outcome}")
 
 
 # Entry point ----------------------------------------------------------------
