@@ -870,12 +870,12 @@ class TestComposeDetail:
         spec = {"name": "t", "type": "python", "run": "pytest -q", "points": 1,
                 "show-command": True}
         o = ag.execute_test(spec, cwd=tmp_path, fixtures_dir=tmp_path)
-        assert "--json-report" in seen["command"]
+        assert "--ctrf-report" in seen["command"]
         # pytest merges streams; the combined text is the failure detail.
         assert seen["merge"] is True
         detail = ag.compose_detail(o)
         assert "--- run command ---\npytest -q\n" in detail
-        assert "--json-report" not in detail
+        assert "--ctrf-report" not in detail
         assert "--- output ---\nboom" in detail
 
     def test_exit_shows_both_stdout_and_stderr_in_order(self, tmp_path):
