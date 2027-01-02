@@ -1881,7 +1881,7 @@ def _run_setup(setup: str, cwd: pathlib.Path, timeout: int,
 
 
 # import name -> pip package for the pytest deps bare setup-python omits (#212).
-_PYTEST_DEPS = {"pytest": "pytest", "pytest_jsonreport": "pytest-json-report"}
+_PYTEST_DEPS = {"pytest": "pytest", "pytest_ctrf_report": "pytest-ctrf-report"}
 
 # Floor for the auto-install budget: the 10s default per-test timeout is too
 # small for a cold install, which would silently no-op the #212 fix.
@@ -1908,17 +1908,17 @@ def _ensure_pytest(cwd: pathlib.Path, timeout: int) -> None:
 def _grade_python(spec: dict[str, Any], cwd: pathlib.Path, timeout: int,
                   points: int, name: str,
                   bundle_dir: pathlib.Path | None = None) -> dict[str, Any]:
-    """Split `points` across cases via pytest-json-report (deps auto-installed
+    """Split `points` across cases via pytest-ctrf-report (deps auto-installed
     by _ensure_pytest), falling back to exit-code scoring when no report."""
     _ensure_pytest(cwd, timeout)
     report_dir = pathlib.Path(tempfile.mkdtemp(prefix="classroom50-pytest-"))
     report = report_dir / "report.json"
     # Skip appending when the teacher's command already configures the plugin
     # (duplicate flags make pytest exit with a usage error).
-    if "--json-report" in spec["run"]:
+    if "--ctrf-report" in spec["run"] or "--json-report" in spec["run"]:
         cmd = spec["run"]
     else:
-        cmd = f"{spec['run']} --json-report --json-report-file={shlex.quote(str(report))}"
+        cmd = f"{spec['run']} --ctrf-report={shlex.quote(str(report))}"
     try:
         rp = _run_command(cmd, cwd, timeout, bundle_dir=bundle_dir, merge_streams=True)
     except subprocess.TimeoutExpired as exc:
@@ -1931,9 +1931,11 @@ def _grade_python(spec: dict[str, Any], cwd: pathlib.Path, timeout: int,
     passed_n = total_n = None
     if report.is_file():
         try:
-            summary = (json.loads(report.read_text(encoding="utf-8", errors="replace"))
-                       .get("summary") or {})
-            total_n = int(summary.get("total") or 0)
+            payload = json.loads(report.read_text(encoding="utf-8", errors="replace"))
+            summary = ((payload.get("results") or {}).get("summary")
+                       if isinstance(payload.get("results"), dict)
+                       else payload.get("summary")) or {}
+            total_n = int(summary.get("tests") or summary.get("total") or 0)
             passed_n = int(summary.get("passed") or 0)
         except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
             passed_n = total_n = None
@@ -1952,10 +1954,10 @@ def _grade_python(spec: dict[str, Any], cwd: pathlib.Path, timeout: int,
                              capture={"output": rp.stdout})
 
     # Fallback: no parseable report -> all-or-nothing on the exit code
-    # (e.g., an offline runner couldn't load pytest-json-report).
+    # (e.g., an offline runner couldn't load pytest-ctrf-report).
     passed = rp.returncode == 0
     detail = (f"pytest exit {rp.returncode} "
-              f"(no JSON report from pytest-json-report; scored on exit code)")
+              f"(no JSON report from pytest-ctrf-report; scored on exit code)")
     return _make_outcome(name, points, passed, detail,
                          capture={"output": rp.stdout})
 

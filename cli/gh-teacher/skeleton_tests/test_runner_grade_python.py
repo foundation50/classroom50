@@ -43,21 +43,21 @@ def _run_ensure(monkeypatch, importable):
 
 
 def test_skips_install_when_both_present(monkeypatch):
-    rec = _run_ensure(monkeypatch, {"pytest", "pytest_jsonreport"})
+    rec = _run_ensure(monkeypatch, {"pytest", "pytest_ctrf_report"})
     assert rec.installs == []
 
 
 def test_installs_only_pytest_when_plugin_present(monkeypatch):
-    rec = _run_ensure(monkeypatch, {"pytest_jsonreport"})
+    rec = _run_ensure(monkeypatch, {"pytest_ctrf_report"})
     assert len(rec.installs) == 1
     assert "pytest" in rec.installs[0]
-    assert "pytest-json-report" not in rec.installs[0]
+    assert "pytest-ctrf-report" not in rec.installs[0]
 
 
 def test_installs_only_plugin_when_pytest_present(monkeypatch):
     rec = _run_ensure(monkeypatch, {"pytest"})
     assert len(rec.installs) == 1
-    assert "pytest-json-report" in rec.installs[0]
+    assert "pytest-ctrf-report" in rec.installs[0]
     # The bare `pytest` token must not appear as a standalone install target.
     assert " pytest " not in f" {rec.installs[0]} "
 
@@ -66,7 +66,7 @@ def test_installs_both_when_both_missing(monkeypatch):
     rec = _run_ensure(monkeypatch, set())
     assert len(rec.installs) == 1
     assert "pytest" in rec.installs[0]
-    assert "pytest-json-report" in rec.installs[0]
+    assert "pytest-ctrf-report" in rec.installs[0]
 
 
 def test_install_targets_grading_interpreter(monkeypatch):
@@ -129,9 +129,9 @@ def test_grade_python_per_case_scoring_unaffected(monkeypatch, tmp_path):
 
     def fake_run(command, cwd, timeout, stdin="", bundle_dir=None,
                  merge_streams=False):
-        # Write the report the runner asked for via --json-report-file=...
+        # Write the report the runner asked for via --ctrf-report=...
         for token in command.split():
-            if token.startswith("--json-report-file="):
+            if token.startswith("--ctrf-report="):
                 path = token.split("=", 1)[1].strip("'\"")
                 pathlib.Path(path).write_text(
                     json.dumps({"summary": {"total": 4, "passed": 3}}))
